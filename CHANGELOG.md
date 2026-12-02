@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2 — 2026-12-02
+
+- Settings → T3 Code now has a Proxy client setup section. **Create Key** generates a new hub client key, adds it to the hub and saves it in the Keychain without showing it. **Set Up Providers** adds Codex Proxy and Claude Proxy to T3 Code, pointed at the hub.
+- Getting Started has the same Create Key button, so you no longer have to paste a client key by hand.
+- T3 Code's hub checks recognize T3 Proxy's own launchers and compare the Keychain key, instead of reporting a missing key.
+
 ## 0.3.1 — 2026-11-24
 
 - Re-sign in to an existing Claude or Codex OAuth account from its account inspector or context menu. This requires a CLIProxyAPI hub that supports targeted sign-in.

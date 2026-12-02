@@ -118,7 +118,7 @@ struct GettingStartedPane: View {
         let content = PanelContent(reachability: monitor.reachability, management: monitor.management,
                                    endpoint: monitor.endpointLabel, accounts: [], updatedAt: nil)
         Form { GettingStartedSections(list: SetupChecklist(content, t3Connected: t3.status.isConnected),
-                                      port: monitor.endpoint.port) { router.pane = $0 }
+                                      port: monitor.endpoint.port, monitor: monitor) { router.pane = $0 }
             ClientSetupSnippets(base: monitor.endpoint.base.absoluteString)
         }
             .formStyle(.grouped)
@@ -136,6 +136,7 @@ struct GettingStartedPane: View {
 struct GettingStartedSections: View {
     let list: SetupChecklist
     let port: Int
+    var monitor: Monitor? = nil
     let go: (SettingsPane) -> Void
     var body: some View {
         Section {
@@ -158,7 +159,7 @@ struct GettingStartedSections: View {
         } header: { Text("Checklist") } footer: {
             Text("Checks update live. Hub checks use 127.0.0.1.").font(.footnote).foregroundStyle(.secondary)
         }
-        ProxyClientSetupSection()
+        ProxyClientSetupSection(monitor: monitor)
         Section("1 · Install and run the hub") {
             step("T3 Proxy reads CLIProxyAPI, the local hub your tools send requests through. Install it with Homebrew:")
             code("brew install cliproxyapi")

@@ -3,7 +3,7 @@ import AppKit
 import T3ProxyCore
 
 /// "T3 Code": local server status and whether T3 Code's provider instances reach the hub.
-/// Read-only: inspects ~/.t3/userdata and the provider homes; never writes them.
+/// The checks are read-only. Only the "Proxy client setup" section writes, and only when its buttons are pressed.
 struct T3CodePane: View {
     @ObservedObject var monitor: Monitor
     @State private var status: T3CodeLocalStatus?
@@ -46,6 +46,7 @@ struct T3CodePane: View {
                     Text(loading ? "Checking…" : "Not checked yet").foregroundStyle(.secondary)
                 }
             }
+            ProxyClientSetupSection(monitor: monitor) { Task { await load(force: true) } }
             Section {
                 LabeledContent("Status") { running }
                 LabeledContent("Version", value: status?.version ?? "Unknown")
@@ -66,7 +67,7 @@ struct T3CodePane: View {
                     Text("Nothing to check.").foregroundStyle(.secondary)
                 }
             } header: { Text("Connection to the hub") } footer: {
-                Text("Keys are compared by digest in memory and are never shown. Nothing in T3 Code's settings is changed.")
+                Text("Keys are compared by digest in memory and are never shown. These checks never change T3 Code's settings.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -110,8 +111,8 @@ struct T3CodePane: View {
         }
     }
 
-    private func load() async {
-        guard !loading else { return }
+    private func load(force: Bool = false) async {
+        guard force || !loading else { return }
         loading = true; defer { loading = false }
         let m = monitor
         status = await T3CodeLocal.inspect { await m.t3CodeHubKeys() }
