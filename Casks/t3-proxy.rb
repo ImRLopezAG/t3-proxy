@@ -1,6 +1,6 @@
 cask "t3-proxy" do
-  version "0.3.1"
-  sha256 "3e030ab8d3af1cb4605a677da287b3bfc556978630535ba8d31c37ce11c159f9"
+  version "0.3.2"
+  sha256 "a32d436c4dc2e9f5283a7d5c64d5192837450e941506541bb07c53cd005082bd"
 
   url "https://github.com/ImRLopezAG/t3-proxy/releases/download/v#{version}/T3-Proxy.zip"
   name "T3 Proxy"

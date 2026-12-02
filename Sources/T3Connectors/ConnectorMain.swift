@@ -37,7 +37,7 @@ import T3ProxyCore
         let ambient = ProcessInfo.processInfo.environment[keyName]
         let stored = try? ConnectorCredentialStore(account: "hub-inference").load()
         guard let key = ambient.flatMap({ $0.isEmpty ? nil : $0 }) ?? stored?.accessToken, !key.isEmpty else {
-            FileHandle.standardError.write(Data("Save a hub inference key in T3 Proxy → Connectors → Setup.\n".utf8)); exit(1)
+            FileHandle.standardError.write(Data("Create a hub key in T3 Proxy → Settings → T3 Code → Proxy client setup.\n".utf8)); exit(1)
         }
         setenv(keyName, key, 1)
         setenv(kind == "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR", home, 1)

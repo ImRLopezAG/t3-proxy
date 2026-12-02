@@ -115,7 +115,7 @@ public struct ConnectorsPane: View {
 }
 
 @MainActor
-private final class ProxyClientSetupModel: ObservableObject {
+final class ProxyClientSetupModel: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var committing = false
     @Published private(set) var message: String?
@@ -138,8 +138,35 @@ private final class ProxyClientSetupModel: ObservableObject {
                 let result = try await mutate { try ConnectorSetup(helper: helper, codex: codex.executable, claude: claude.executable, hubPort: port, connections: connections).install() }
                 try Task.checkCancellation()
                 message = result.changed.isEmpty ? "Setup is current. Start fresh proxy sessions to load managed connections." : "Configured \(result.changed.count) files and links. Start fresh proxy sessions. Registration is complete; inference and MCP access still need separate checks."
+                onChange?()
             } catch is CancellationError { }
             catch { if !Task.isCancelled { message = (error as? ConnectorSetupError)?.localizedDescription ?? "Setup failed. Check profile files and private backups before retrying." } }
+        }
+    }
+    /// Called after a write that changes what T3 Code's check would find.
+    var onChange: (() -> Void)?
+    @Published private(set) var hasHubKey = false
+    func refreshKeyState() {
+        Task { @MainActor in hasHubKey = await Task.detached { HubInferenceKey.exists }.value }
+    }
+    /// Generates a client key, saves it in the Keychain and adds it to the hub. The key is never shown.
+    func generateHubKey(_ monitor: Monitor) {
+        guard !busy else { return }; busy = true; message = nil
+        let replacing = hasHubKey
+        operation = Task { @MainActor in
+            defer { busy = false; committing = false }
+            committing = true
+            do {
+                switch try await monitor.provisionHubInferenceKey() {
+                case .created:
+                    message = replacing
+                        ? "New hub key created and saved in the Keychain. The previous key stays in the hub's client keys until you remove it in Routing. Start fresh proxy sessions to use it."
+                        : "Hub key created and saved in the Keychain. Codex Proxy and Claude Proxy use it from their next session."
+                case .uncertain:
+                    message = "The hub didn't confirm the new key. It is saved in the Keychain; use Check Again to see whether the hub accepted it. Nothing was retried."
+                }
+            } catch { message = (error as? LocalizedError)?.errorDescription ?? "The hub key could not be created." }
+            refreshKeyState(); onChange?()
         }
     }
     func saveHubKey(_ value: String) {
@@ -147,29 +174,53 @@ private final class ProxyClientSetupModel: ObservableObject {
         operation = Task { @MainActor in
             defer { busy = false; committing = false }
             committing = true
-            do { try await mutate { try ConnectorCredentialStore(account: "hub-inference").save(.init(accessToken: value)) }; try Task.checkCancellation(); message = "Inference key saved in Keychain." }
+            do { try await mutate { try ConnectorCredentialStore(account: "hub-inference").save(.init(accessToken: value)) }; try Task.checkCancellation(); message = "Inference key saved in Keychain."; refreshKeyState(); onChange?() }
             catch { if !Task.isCancelled { message = "The inference key could not be saved." } }
         }
     }
 }
 
+/// Hub key + Codex Proxy/Claude Proxy setup. Used by Getting Started and Settings → T3 Code.
 struct ProxyClientSetupSection: View {
+    var monitor: Monitor? = nil
+    /// Runs after a successful write, e.g. to re-run T3 Code's checks.
+    var onChange: (() -> Void)? = nil
     @StateObject private var model = ProxyClientSetupModel()
     @State private var hubKey = ""
+    private var managementReady: Bool { monitor?.management == .connected }
     var body: some View {
         Section {
-            Text("Set up Codex Proxy and Claude Proxy").font(.headline)
-            Text("Connect T3 Code to the hub, share skills and plugins, and register your managed MCP connections.").foregroundStyle(.secondary)
-            HStack {
-                Button("Set Up T3 Proxy") { model.apply() }.buttonStyle(.borderedProminent).disabled(model.busy)
-                Spacer()
-                if model.busy {
+            if let monitor {
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        Text(model.hasHubKey ? "Saved in Keychain" : "Not created").foregroundStyle(model.hasHubKey ? .green : .secondary)
+                        Button(model.hasHubKey ? "Replace Key" : "Create Key") { model.generateHubKey(monitor) }
+                            .disabled(model.busy || !managementReady).fixedSize()
+                    }
+                } label: {
+                    Text("1 · Hub key")
+                    Text(managementReady ? "A new client key added to the hub. It is never shown."
+                                         : "Needs the management key (CLIProxyAPI → Connection).")
+                }
+                if !managementReady {
+                    Button("Set Management Key…") { SettingsRouter.shared.pane = .connection }
+                }
+            }
+            LabeledContent {
+                Button("Set Up Providers") { model.apply() }.buttonStyle(.borderedProminent).disabled(model.busy).fixedSize()
+            } label: {
+                Text(monitor == nil ? "Set up Codex Proxy and Claude Proxy" : "2 · Provider instances")
+                Text("Adds Codex Proxy and Claude Proxy to T3 Code, pointed at the hub, and shares skills and plugins.")
+            }
+            if model.busy {
+                HStack {
                     ProgressView().controlSize(.small)
                     if model.committing { Text("Applying changes…").font(.caption) }
+                    Spacer()
                     Button("Cancel") { model.cancel() }.disabled(model.committing)
                 }
             }
-            DisclosureGroup("New profiles: hub inference key") {
+            DisclosureGroup("Use an existing hub key") {
                 SecureField("Hub API key", text: $hubKey)
                 Button("Save Inference Key") { let value = hubKey; hubKey = ""; model.saveHubKey(value) }.disabled(hubKey.isEmpty || model.busy)
                 Text("New client launchers use this Keychain item. Existing launchers keep their authentication. This is separate from the management key and MCP accounts.").font(.caption).foregroundStyle(.secondary)
@@ -179,6 +230,7 @@ struct ProxyClientSetupSection: View {
         } header: { Text("Proxy client setup") } footer: {
             Text("Creates proxy profiles and missing customization links while preserving existing settings. Applies to new client sessions.")
         }
+        .onAppear { model.onChange = onChange; model.refreshKeyState() }
         .onDisappear { model.cancel() }
     }
 }
