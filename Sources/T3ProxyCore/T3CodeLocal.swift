@@ -469,6 +469,16 @@ public enum T3CodeLocal {
                                  exposed: runtime?.exposed ?? false, checks: checks)
     }
 
+    /// Whether T3 Code has T3 Proxy's provider instances (`codex_proxy` and `claude_proxy`, enabled, with a home folder).
+    /// nil when T3 Code isn't installed for this user (no `~/.t3/userdata`), so setup shouldn't ask for it.
+    public static func proxyProvidersInstalled(paths: T3CodePaths = .init()) -> Bool? {
+        var dir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: paths.userdata, isDirectory: &dir), dir.boolValue else { return nil }
+        guard let settings = read(paths.settings).flatMap({ T3CodeSettings.parse($0, home: paths.home) }) else { return false }
+        let ready = Set(settings.instances.filter { $0.enabled && $0.homePath != nil }.map(\.id))
+        return ready.isSuperset(of: ["codex_proxy", "claude_proxy"])
+    }
+
     /// True for a launcher written by `ConnectorSetup`: `exec '<…>/T3Connectors' launch <kind> …`.
     /// Such a launcher sets the client key from T3 Proxy's Keychain at launch, not from the provider home.
     public static func isManagedLauncher(_ path: String?, kind: T3CodeProviderKind) -> Bool {

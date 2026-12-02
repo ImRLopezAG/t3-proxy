@@ -68,6 +68,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             MainActor.assumeIsolated { guard let self else { return }; self.updateMenuTitle(self.monitor.accounts) }
         }
         NativePanelShortcut.shared.start { [weak self] in self?.toggle() }
+        Task { await ProxySetupStatus.shared.refresh() }
+        openSetupGuideIfNeeded(monitor: monitor) { [weak self] in self?.showSettings() }
         monitor.start()
         LiveQuotaModel.shared(for: monitor).start()
         Notifier.shared(for: monitor, live: LiveQuotaModel.shared(for: monitor)).start()
@@ -198,6 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true {
             closePanel()
             let menu = NSMenu()
+            menu.addItem(withTitle: "Setup Guide…", action: #selector(openSetupFromMenu), keyEquivalent: "").target = self
             menu.addItem(withTitle: "Settings…", action: #selector(openSettingsFromMenu), keyEquivalent: ",").target = self
             menu.addItem(.separator())
             menu.addItem(withTitle: "Quit T3 Proxy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -207,6 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     @objc private func openSettingsFromMenu() { showSettings() }
+    @objc private func openSetupFromMenu() { routeToSetupGuide(); showSettings() }
 
     @objc func toggle() {
         if panel.isVisible { closePanel(); return }

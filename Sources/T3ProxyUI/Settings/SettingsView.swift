@@ -138,7 +138,7 @@ struct PreferencesPane: View {
 
     private var pages: [SettingsPane] {
         switch router.tab {
-        case .app: [.preferences, .notifications, .recording, .gettingStarted]
+        case .app: [.gettingStarted, .preferences, .notifications, .recording]
         case .hub: [.connection, .config, .system, .logs]
         case .routing: [.routing, .routingEngine]
         default: []

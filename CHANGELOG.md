@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.3 — Unreleased
+
+- The setup guide opens by itself after install (and once after this update) when something is still missing.
+- The panel's Getting started card and Settings → T3 Proxy → Setup now include the T3 Code steps: **Hub key for T3 Code** and **T3 Code providers**, each one click away. The card stays until they are done.
+- Setup is the first page under Settings → T3 Proxy, and the menu bar icon's right-click menu has **Setup Guide…**.
+
 ## 0.3.2 — 2026-12-02
 
 - Settings → T3 Code now has a Proxy client setup section. **Create Key** generates a new hub client key, adds it to the hub and saves it in the Keychain without showing it. **Set Up Providers** adds Codex Proxy and Claude Proxy to T3 Code, pointed at the hub.
