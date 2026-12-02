@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The client key T3 Proxy's own launchers (`t3-codex`, `t3-claude`) hand to Codex Proxy and Claude Proxy.
 /// It lives only in the Keychain; nothing here returns it to UI.
@@ -14,12 +15,15 @@ public enum HubInferenceKey {
 
     public enum Failure: Error, Equatable, LocalizedError {
         case noManagementKey, rejected, keychain, hub
+        /// The hub refused the new key and the previous Keychain value couldn't be put back.
+        case restoreFailed
         public var errorDescription: String? {
             switch self {
             case .noManagementKey: "Set the management key in Settings → CLIProxyAPI → Connection first."
             case .rejected: "The hub rejected the management key."
             case .keychain: "The key could not be saved in the Keychain. Nothing was sent to the hub."
             case .hub: "The hub did not add the key. Nothing changed."
+            case .restoreFailed: "The hub did not add the key, and the previous key couldn't be put back in the Keychain. Create a new key before starting new proxy sessions."
             }
         }
     }
@@ -44,19 +48,24 @@ public enum HubInferenceKey {
             if let prior { try store().save(.init(accessToken: prior)) } else { try store().remove() }
         },
         previous: String? = load(),
-        addToHub: (String) async throws -> Void
+        addToHub: (String, _ willWrite: @escaping @Sendable () -> Void) async throws -> Void
     ) async throws -> Outcome {
         let key = try generate()
         do { try save(key) } catch { throw Failure.keychain }
+        let sent = OSAllocatedUnfairLock(initialState: false)
         do {
-            try await addToHub(key)
+            try await addToHub(key) { sent.withLock { $0 = true } }
             return .created
-        } catch ProxyError.unreachable {
-            return .uncertain
-        } catch ProxyError.http(let code) where code >= 500 || code == 0 {
-            return .uncertain
         } catch {
-            try? restore(previous)
+            // Only a write that may have reached the hub is ambiguous; anything before it is a definite failure.
+            if sent.withLock({ $0 }) {
+                switch error {
+                case ProxyError.unreachable: return .uncertain
+                case ProxyError.http(let code) where code >= 500 || code == 0: return .uncertain
+                default: break
+                }
+            }
+            do { try restore(previous) } catch { throw Failure.restoreFailed }
             switch error {
             case ManagementError.locked: throw Failure.noManagementKey
             case ProxyError.unauthorized: throw Failure.rejected
@@ -78,8 +87,10 @@ extension Monitor {
         catch ProxyError.unauthorized { throw HubInferenceKey.Failure.rejected }
         catch { throw HubInferenceKey.Failure.hub }
         let previous = await Task.detached { HubInferenceKey.load() }.value
-        return try await HubInferenceKey.provision(previous: previous) { key in
-            try await self.management { try await $0.changeClientKey(.add(key), revision: revision, key: $1) }
+        return try await HubInferenceKey.provision(previous: previous) { key, willWrite in
+            try await self.management { client, mk in
+                try await client.changeClientKey(.add(key), revision: revision, key: mk, willWrite: willWrite)
+            }
         }
     }
 }

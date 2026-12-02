@@ -127,7 +127,8 @@ extension ManagementClient {
 
     /// Resolve masked references against the fresh config, never against masked strings or cached
     /// plaintext. Both the entire config revision and the individual reference must still match.
-    public func changeClientKey(_ change: ClientKeyChange, revision: String, key: String) async throws {
+    /// `willWrite` runs just before the PATCH: an error thrown before it means nothing was sent.
+    public func changeClientKey(_ change: ClientKeyChange, revision: String, key: String, willWrite: @Sendable () -> Void = {}) async throws {
         if case .add(let value) = change { try RoutingValidation.clientKey(value) }
         let current = try RoutingDocument(await send("GET", "v8/management/config", nil, key: key))
         guard current.revision == revision else { throw ConfigError.stale }
@@ -141,6 +142,7 @@ extension ManagementClient {
             guard let i = list.indices.first(where: { ClientReferences.ref($0, list[$0]) == ref }), !list[i].isEmpty else { throw RoutingError.staleReference }
             list.remove(at: i)
         }
+        willWrite()
         try await send("PATCH", "v8/management/config", ["access": ["api-keys": list]], key: key)
     }
 

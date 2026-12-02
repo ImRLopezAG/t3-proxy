@@ -9,9 +9,9 @@ import Testing
     @Test func savesBeforeAddingAndKeepsKeyOnSuccess() async throws {
         let box = Box("old"); var sent: String?
         let out = try await HubInferenceKey.provision(generate: { "sk-new" }, save: { box.value = $0 }, restore: { box.value = $0 },
-                                                      previous: "old") { key in
+                                                      previous: "old") { key, willWrite in
             #expect(box.value == "sk-new") // already in the Keychain when the hub is asked
-            sent = key
+            willWrite(); sent = key
         }
         #expect(out == .created && sent == "sk-new" && box.value == "sk-new")
     }
@@ -22,13 +22,13 @@ import Testing
             let box = Box("old")
             await #expect(throws: expected) {
                 _ = try await HubInferenceKey.provision(generate: { "sk-new" }, save: { box.value = $0 }, restore: { box.value = $0 },
-                                                        previous: "old") { _ in throw error }
+                                                        previous: "old") { _, _ in throw error }
             }
             #expect(box.value == "old")
         }
         let empty = Box(nil)
         _ = try? await HubInferenceKey.provision(generate: { "sk-new" }, save: { empty.value = $0 }, restore: { empty.value = $0 },
-                                                 previous: nil) { _ in throw ProxyError.unauthorized }
+                                                 previous: nil) { _, _ in throw ProxyError.unauthorized }
         #expect(empty.value == nil)
     }
 
@@ -36,8 +36,26 @@ import Testing
         for error in [ProxyError.unreachable, ProxyError.http(502)] {
             let box = Box("old")
             let out = try await HubInferenceKey.provision(generate: { "sk-new" }, save: { box.value = $0 }, restore: { box.value = $0 },
-                                                          previous: "old") { _ in throw error }
+                                                          previous: "old") { _, willWrite in willWrite(); throw error }
             #expect(out == .uncertain && box.value == "sk-new")
+        }
+    }
+
+    @Test func failureBeforeTheWriteRestoresThePreviousKey() async {
+        for error in [ProxyError.unreachable, ProxyError.http(502)] {
+            let box = Box("old")
+            await #expect(throws: HubInferenceKey.Failure.hub) {
+                _ = try await HubInferenceKey.provision(generate: { "sk-new" }, save: { box.value = $0 }, restore: { box.value = $0 },
+                                                        previous: "old") { _, _ in throw error }
+            }
+            #expect(box.value == "old")
+        }
+    }
+
+    @Test func failedRestoreIsReported() async {
+        await #expect(throws: HubInferenceKey.Failure.restoreFailed) {
+            _ = try await HubInferenceKey.provision(generate: { "sk-new" }, save: { _ in }, restore: { _ in throw ServiceConnectionError.storage },
+                                                    previous: "old") { _, _ in throw ProxyError.unauthorized }
         }
     }
 
@@ -45,7 +63,7 @@ import Testing
         var called = false
         await #expect(throws: HubInferenceKey.Failure.keychain) {
             _ = try await HubInferenceKey.provision(generate: { "sk-new" }, save: { _ in throw ServiceConnectionError.storage },
-                                                    restore: { _ in }, previous: nil) { _ in called = true }
+                                                    restore: { _ in }, previous: nil) { _, _ in called = true }
         }
         #expect(!called)
     }
@@ -76,5 +94,16 @@ import Testing
         let none = await T3CodeLocal.inspect(paths: paths, managedKey: { nil }) { .digests([]) }
         let keyChecks = none.checks.filter { $0.id.hasSuffix(".key") }
         #expect(keyChecks.count == 2 && keyChecks.allSatisfy { $0.state == .problem && $0.message.contains("has not been created") })
+
+        // A key the profile sets itself wins over the launcher's, so the Keychain key must not be credited.
+        let other = "sk-synthetic-profile-3333"
+        var toml = try String(contentsOfFile: home + "/.codex-proxy/config.toml", encoding: .utf8)
+        toml = toml.replacingOccurrences(of: "env_key = \"CLIPROXY_API_KEY\"", with: "experimental_bearer_token = \"\(other)\"")
+        try toml.write(toFile: home + "/.codex-proxy/config.toml", atomically: true, encoding: .utf8)
+        try #"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8317","ANTHROPIC_AUTH_TOKEN":"\#(other)"}}"#
+            .write(toFile: home + "/.claude-proxy/settings.json", atomically: true, encoding: .utf8)
+        let own = await T3CodeLocal.inspect(paths: paths, managedKey: { secret }) { .digests([T3CodeLocal.digest(secret)]) }
+        let ownKeys = own.checks.filter { $0.id.hasSuffix(".key") }
+        #expect(ownKeys.count == 2 && ownKeys.allSatisfy { $0.state == .problem }, "\(own.checks)")
     }
 }

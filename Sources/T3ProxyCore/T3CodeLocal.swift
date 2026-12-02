@@ -50,6 +50,8 @@ public struct T3CodeProviderConfig: Sendable, Equatable {
     public let keyDigest: Data?
     /// False when the key was found somewhere T3 Code's launch may not actually read it (so a match isn't proof).
     public var keyVerified: Bool = true
+    /// Codex only: the variable the provider reads its key from, when no bearer token is set in config.toml.
+    public var envKey: String? = nil
 }
 
 public struct T3CodeProviderInstance: Sendable, Equatable {
@@ -337,6 +339,9 @@ public enum T3CodeLocal {
         }
         var cfg = T3CodeProviderConfig(kind: .codex, configPath: path, fileFound: true, baseURL: baseURL, keySource: source, keyDigest: digest)
         cfg.keyVerified = verified
+        if nonEmpty(provider["experimental_bearer_token"]) == nil {
+            cfg.envKey = nonEmpty(provider["env_key"]) ?? (providerID == "openai" ? "OPENAI_API_KEY" : nil)
+        }
         return cfg
     }
 
@@ -474,9 +479,19 @@ public enum T3CodeLocal {
         }
     }
 
+    /// True when the launcher's injected key is what the client really uses: Codex reads `CLIPROXY_API_KEY`
+    /// (no bearer token, no other `env_key`); Claude has no key of its own in settings.json, which would win.
+    static func usesManagedKey(_ cfg: T3CodeProviderConfig) -> Bool {
+        guard cfg.fileFound else { return false }
+        switch cfg.kind {
+        case .codex: return cfg.envKey == "CLIPROXY_API_KEY"
+        case .claude: return cfg.keyDigest == nil && cfg.keySource == nil
+        }
+    }
+
     /// Replaces the key fields with the managed key's digest; the key itself is dropped here.
     static func withManagedKey(_ cfg: T3CodeProviderConfig, key: String?) -> T3CodeProviderConfig {
-        guard cfg.fileFound else { return cfg }
+        guard usesManagedKey(cfg) else { return cfg }
         return T3CodeProviderConfig(kind: cfg.kind, configPath: cfg.configPath, fileFound: true, baseURL: cfg.baseURL,
                                     keySource: key == nil ? "T3 Proxy's hub key has not been created" : "hub key in T3 Proxy's Keychain",
                                     keyDigest: key.map(digest))
