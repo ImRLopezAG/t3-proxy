@@ -24,6 +24,14 @@ public struct ConnectorSetup: Sendable {
     public init(home: URL = FileManager.default.homeDirectoryForCurrentUser, helper: String, codex: String, claude: String, hubPort: Int, connections: [ServiceConnection] = []) {
         self.home = home; self.helper = helper; self.codex = codex; self.claude = claude; self.hubPort = hubPort; self.connections = connections
     }
+    /// A two-line script this type wrote: shebang plus `exec '<…>/T3Connectors' launch <kind> …`.
+    static func isOwnLauncher(_ data: Data, kind: String) -> Bool {
+        guard data.count < 4096, let text = String(data: data, encoding: .utf8) else { return false }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
+        return lines.count == 2 && lines[0] == "#!/bin/sh" && lines[1].hasPrefix("exec '")
+            && lines[1].contains("/T3Connectors' launch \(kind) ")
+    }
+
     public func install() throws -> Result {
         try Task.checkCancellation()
         guard (1...65535).contains(hubPort), [helper, codex, claude].allSatisfy({ $0.hasPrefix("/") && !$0.contains("\n") }) else { throw ConnectorSetupError.unavailable }
@@ -111,7 +119,10 @@ public struct ConnectorSetup: Sendable {
             let kind = folder == ".codex-proxy" ? "codex" : "claude"
             let launcher = "\(folder)/t3-\(kind)"
             let script = "#!/bin/sh\nexec \(quoted(helper)) launch \(kind) \(quoted(home.appendingPathComponent(folder).path)) \(quoted(binary)) \(hubPort) \"$@\"\n"
-            if let existing = try read(launcher), existing != Data(script.utf8) { throw ConnectorSetupError.conflict(home.appendingPathComponent(launcher).path) }
+            // An older T3 Proxy launcher (e.g. from another app location or hub port) is refreshed; anything else is kept.
+            if let existing = try read(launcher), existing != Data(script.utf8), !Self.isOwnLauncher(existing, kind: kind) {
+                throw ConnectorSetupError.conflict(home.appendingPathComponent(launcher).path)
+            }
             try stage(launcher, Data(script.utf8), mode: 0o700)
             let shared = kind == "codex" ? ["skills", "plugins", "agents"] : ["skills", "plugins", "agents", "hooks"]
             for name in shared {

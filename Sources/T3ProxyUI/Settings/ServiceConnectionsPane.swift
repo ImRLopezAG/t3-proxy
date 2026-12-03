@@ -121,27 +121,15 @@ final class ProxyClientSetupModel: ObservableObject {
     @Published private(set) var message: String?
     private var operation: Task<Void, Never>?
     func cancel() { operation?.cancel() }
-    func apply() {
+    func apply(monitor: Monitor? = nil) {
         guard !busy else { return }; busy = true; message = nil
-        let helper = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("T3Connectors").path ?? ""
         operation = Task { @MainActor in
             defer { busy = false; committing = false }
-            guard FileManager.default.isExecutableFile(atPath: helper) else { message = "The connection helper is missing. Install the complete T3 Proxy app bundle."; return }
-            guard await ProxyClient().health() else { message = "The hub is unavailable on the configured port. Start CLIProxyAPI or update Settings → CLIProxyAPI → Connection first."; return }
             do {
-                try Task.checkCancellation()
-                let profiles = try ClientConnectors.profiles(settings: nil)
-                guard let codex = profiles.first(where: { $0.kind == .codex }), let claude = profiles.first(where: { $0.kind == .claude }),
-                      FileManager.default.isExecutableFile(atPath: codex.executable), FileManager.default.isExecutableFile(atPath: claude.executable) else { message = "Install Codex CLI and Claude Code before setup."; return }
-                let port = HubPort.current(), connections = try ServiceConnectionStore().load()
-                committing = true
-                let result = try await mutate { try ConnectorSetup(helper: helper, codex: codex.executable, claude: claude.executable, hubPort: port, connections: connections).install() }
-                try Task.checkCancellation()
-                message = result.changed.isEmpty ? "Setup is current. Start fresh proxy sessions to load managed connections." : "Configured \(result.changed.count) files and links. Start fresh proxy sessions. Registration is complete; inference and MCP access still need separate checks."
-                await ProxySetupStatus.shared.refresh()
+                message = try await installProxyProviders(monitor: monitor) { self.committing = true }
                 onChange?()
             } catch is CancellationError { }
-            catch { if !Task.isCancelled { message = (error as? ConnectorSetupError)?.localizedDescription ?? "Setup failed. Check profile files and private backups before retrying." } }
+            catch { if !Task.isCancelled { message = (error as? LocalizedError)?.errorDescription ?? "Setup failed. Check profile files and private backups before retrying." } }
         }
     }
     /// Called after a write that changes what T3 Code's check would find.
@@ -161,7 +149,7 @@ final class ProxyClientSetupModel: ObservableObject {
             defer { busy = false; committing = false }
             committing = true
             do {
-                switch try await monitor.provisionHubInferenceKey() {
+                switch try await ProxySetupStatus.shared.exclusive({ try await monitor.provisionHubInferenceKey() }) {
                 case .created:
                     message = replacing
                         ? "New hub key created and saved in the Keychain. The previous key stays in the hub's client keys until you remove it in Routing. Start fresh proxy sessions to use it."
@@ -191,6 +179,7 @@ struct ProxyClientSetupSection: View {
     var onChange: (() -> Void)? = nil
     @StateObject private var model = ProxyClientSetupModel()
     @State private var hubKey = ""
+    @ObservedObject private var setupStatus = ProxySetupStatus.shared
     private var managementReady: Bool { monitor?.management == .connected }
     var body: some View {
         Section {
@@ -203,7 +192,7 @@ struct ProxyClientSetupSection: View {
                     }
                 } label: {
                     Text("1 · Hub key")
-                    Text(managementReady ? "A new client key added to the hub. It is never shown."
+                    Text(managementReady ? "Created automatically when Codex Proxy or Claude Proxy needs it. Never shown."
                                          : "Needs the management key (CLIProxyAPI → Connection).")
                 }
                 if !managementReady {
@@ -211,7 +200,7 @@ struct ProxyClientSetupSection: View {
                 }
             }
             LabeledContent {
-                Button("Set Up Providers") { model.apply() }.buttonStyle(.borderedProminent).disabled(model.busy).fixedSize()
+                Button("Set Up Providers") { model.apply(monitor: monitor) }.buttonStyle(.borderedProminent).disabled(model.busy).fixedSize()
             } label: {
                 Text(monitor == nil ? "Set up Codex Proxy and Claude Proxy" : "2 · Provider instances")
                 Text("Adds Codex Proxy and Claude Proxy to T3 Code, pointed at the hub, and shares skills and plugins.")
@@ -231,12 +220,50 @@ struct ProxyClientSetupSection: View {
             }
             Button("Manage MCP Connections…") { SettingsRouter.shared.pane = .connectors }.disabled(model.busy)
             if let message = model.message { Text(message).textSelection(.enabled) }
+            else if let note = setupStatus.autoNote { Text(note).foregroundStyle(.secondary) }
         } header: { Text("Proxy client setup") } footer: {
             Text("Creates proxy profiles and missing customization links while preserving existing settings. Applies to new client sessions.")
         }
         .onAppear { model.onChange = onChange; model.refreshKeyState() }
         .onDisappear { model.cancel() }
     }
+}
+
+enum ProviderSetupError: Error, LocalizedError {
+    case helperMissing, hubDown, clisMissing
+    var errorDescription: String? {
+        switch self {
+        case .helperMissing: "The connection helper is missing. Install the complete T3 Proxy app bundle."
+        case .hubDown: "The hub is unavailable on the configured port. Set up CLIProxyAPI first (Setup → Set Up Everything)."
+        case .clisMissing: "Install Codex CLI and Claude Code first (Setup → Install CLIs)."
+        }
+    }
+}
+
+/// Creates Codex Proxy / Claude Proxy (folders, launchers, T3 Code instances), then makes sure their hub key exists.
+/// Returns a sentence for the UI. Shared by the Set Up Providers button and Set Up Everything.
+@MainActor func installProxyProviders(monitor: Monitor?, committing: () -> Void = {}) async throws -> String {
+    let helper = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("T3Connectors").path ?? ""
+    guard FileManager.default.isExecutableFile(atPath: helper) else { throw ProviderSetupError.helperMissing }
+    guard await ProxyClient().health() else { throw ProviderSetupError.hubDown }
+    try Task.checkCancellation()
+    guard let codex = ClientConnectors.findExecutable(.codex), let claude = ClientConnectors.findExecutable(.claude) else { throw ProviderSetupError.clisMissing }
+    let port = HubPort.current(), connections = try ServiceConnectionStore().load()
+    committing()
+    let result = try await mutate { try ConnectorSetup(helper: helper, codex: codex, claude: claude, hubPort: port, connections: connections).install() }
+    try Task.checkCancellation()
+    var message = result.changed.isEmpty ? "Codex Proxy and Claude Proxy are already set up."
+        : "Created Codex Proxy and Claude Proxy (\(result.changed.count) files and links). Restart T3 Code to see them."
+    // The launchers need a hub key: create or re-register it now rather than at the first failed launch.
+    if let monitor {
+        if monitor.management == .connected {
+            if let note = await ProxySetupStatus.shared.ensureKey(monitor, force: true) { message += " " + note }
+        } else {
+            message += " The hub key is created automatically once the management key is connected."
+        }
+    }
+    await ProxySetupStatus.shared.refresh()
+    return message
 }
 
 private func mutate<T: Sendable>(_ action: @escaping @Sendable () throws -> T) async throws -> T {

@@ -107,3 +107,41 @@ import Testing
         #expect(ownKeys.count == 2 && ownKeys.allSatisfy { $0.state == .problem }, "\(own.checks)")
     }
 }
+
+@MainActor @Suite struct HubInferenceKeyEnsureTests {
+    @Test func createsOnlyWhenNoneIsSaved() async throws {
+        var provisioned = 0, readded: [String] = []
+        let r = try await HubInferenceKey.ensure(saved: nil, hubDigests: { [] }, readd: { readded.append($0) },
+                                                 provision: { provisioned += 1; return .created })
+        #expect(r == .created(.created) && provisioned == 1 && readded.isEmpty)
+    }
+
+    @Test func leavesAKeyTheHubAlreadyHas() async throws {
+        let key = "sk-synthetic-ensure-1"
+        var calls = 0
+        let r = try await HubInferenceKey.ensure(saved: key, hubDigests: { [T3CodeLocal.digest(key)] },
+                                                 readd: { _ in calls += 1 }, provision: { calls += 1; return .created })
+        #expect(r == .present && calls == 0)
+    }
+
+    @Test func addsTheSameKeyBackWhenTheHubLostIt() async throws {
+        let key = "sk-synthetic-ensure-2"
+        var readded: [String] = [], provisioned = 0
+        let r = try await HubInferenceKey.ensure(saved: key, hubDigests: { [] }, readd: { readded.append($0) },
+                                                 provision: { provisioned += 1; return .created })
+        #expect(r == .readded && readded == [key] && provisioned == 0)
+        // Someone else added it between the read and the write.
+        let race = try await HubInferenceKey.ensure(saved: key, hubDigests: { [] }, readd: { _ in throw RoutingError.invalidKey },
+                                                    provision: { .created })
+        #expect(race == .present)
+    }
+
+    @Test func hubFailuresPropagateWithoutReplacingTheKey() async {
+        var provisioned = 0
+        await #expect(throws: HubInferenceKey.Failure.rejected) {
+            _ = try await HubInferenceKey.ensure(saved: "sk-synthetic-ensure-3", hubDigests: { throw HubInferenceKey.Failure.rejected },
+                                                 readd: { _ in }, provision: { provisioned += 1; return .created })
+        }
+        #expect(provisioned == 0)
+    }
+}

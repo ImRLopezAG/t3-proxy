@@ -170,6 +170,22 @@ public enum SamplePreview {
         }
     }
 
+    /// The from-scratch wizard as a fresh install sees it (no key, nothing connected). No Keychain or network access.
+    @MainActor public static func renderSetupWizard(to dir: URL) throws {
+        struct NoKeys: KeyStore { func load() -> String? { nil }; func save(_ key: String) -> Bool { false }; func remove() {} }
+        let monitor = Monitor(store: NoKeys())
+        for dark in [true, false] {
+            let v = VStack(alignment: .leading, spacing: 12) { SetupWizardSection(monitor: monitor) }
+                .frame(width: 560, alignment: .leading).padding(20).fixedSize(horizontal: false, vertical: true)
+                .background(dark ? Color(hex: 0x202020) : Color(hex: 0xF5F5F5))
+                .environment(\.colorScheme, dark ? .dark : .light)
+            let r = ImageRenderer(content: v); r.scale = 2
+            guard let cg = r.cgImage, let data = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
+            else { throw CocoaError(.fileWriteUnknown) }
+            try data.write(to: dir.appendingPathComponent("setup-wizard-\(dark ? "dark" : "light").png"))
+        }
+    }
+
     @MainActor static func still<V: View>(_ v: V, dark: Bool, to url: URL) throws {
         let view = v.frame(width: 300, alignment: .leading).padding(14).fixedSize(horizontal: false, vertical: true)
             .background(dark ? Color(hex: 0x2A2A2A) : Color(hex: 0xF2F2F2))
