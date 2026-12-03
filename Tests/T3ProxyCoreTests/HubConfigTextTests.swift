@@ -88,7 +88,8 @@ import Testing
     @Test func refusesLayoutsItCannotEditSafely() {
         for bad in ["management: {secret-key: old-secret}\n", "management: &m\n  secret-key: x\n",
                     "management:\n    secret-key: \"\"\n", "management:\n\tsecret-key: \"\"\n",
-                    "server:\n  port: 1\nserver:\n  host: \"\"\n", "access: {api-keys: [a]}\n"] {
+                    "server:\n  port: 1\nserver:\n  host: \"\"\n", "access: {api-keys: [a]}\n",
+                    "  management:\n    secret-key: \"old\"\n  server:\n    port: 8317\n", "# c\n  config-version: 8\n"] {
             #expect(throws: HubConfigError.self, "\(bad)") { try HubConfigText.validate(bad) }
             #expect(throws: HubConfigError.self) { try HubConfigText.apply(.init(managementSecret: "n"), to: bad) }
         }

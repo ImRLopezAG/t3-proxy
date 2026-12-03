@@ -22,10 +22,11 @@ import T3ProxyCore
         let previous = tail
         let run = Task { @MainActor () -> Result<T, Error> in
             await previous.value
+            if Task.isCancelled { return .failure(CancellationError()) } // cancelled while queued: never starts
             do { return .success(try await op()) } catch { return .failure(error) }
         }
         tail = Task { _ = await run.value }
-        return try await run.value.get()
+        return try await withTaskCancellationHandler { try await run.value.get() } onCancel: { run.cancel() }
     }
     private var watcher: AnyCancellable?
 

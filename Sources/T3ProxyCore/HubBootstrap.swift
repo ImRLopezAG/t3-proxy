@@ -110,6 +110,9 @@ public enum HubConfigText {
     /// children not indented with two spaces, tabs, or a block that appears twice. Call before reading or writing.
     public static func validate(_ text: String) throws {
         let l = lines(text)
+        // The document's own keys must start at column 0; an indented root would hide every block from this editor.
+        let content = l.filter { let t = $0.trimmingCharacters(in: .whitespaces); return !t.isEmpty && !t.hasPrefix("#") && t != "---" }
+        if let first = content.first, !isTopLevel(first) { throw HubConfigError.unsupported("top-level keys are indented") }
         for name in ["server", "management", "access"] {
             let headers = l.indices.filter { isTopLevel(l[$0]) && keyName(l[$0]) == name }
             guard let h = headers.first else { continue }

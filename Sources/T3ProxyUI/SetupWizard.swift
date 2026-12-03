@@ -79,13 +79,19 @@ import T3ProxyCore
         await adoptPort(of: text, monitor)
         if monitor.management == .connected, await ProxyClient().health() { return nil } // already working
         let enabled = HubConfigText.managementEnabled(text)
-        // Finish an earlier run whose new key never reached the app.
+        // Finish an earlier run whose new key never reached the app. The pending key is tried on its own client
+        // first, so a stale one (the config was changed since) never replaces the app's saved key.
         if enabled, let pending = await Task.detached(operation: { PendingManagementKey.load() }).value {
             try await startHubIfNeeded()
-            guard await monitor.setKey(pending) == .saved else { throw WizardError.keychain }
-            PendingManagementKey.remove()
-            await monitor.refresh()
-            if monitor.management == .connected { return "Finished configuring CLIProxyAPI." }
+            switch await Self.hubAccepts(pending) {
+            case true:
+                guard await monitor.setKey(pending) == .saved else { throw WizardError.keychain }
+                PendingManagementKey.remove()
+                await monitor.refresh()
+                return "Finished configuring CLIProxyAPI."
+            case false: PendingManagementKey.remove() // stale: the hub uses another key now
+            case nil: throw WizardError.hubDidNotStart
+            }
         }
         // The app already holds a key for a configured hub: never replace it, only make sure the hub runs.
         if enabled && monitor.hasKey && monitor.management != .rejected {
@@ -110,6 +116,7 @@ import T3ProxyCore
             try PendingManagementKey.save(secret)
             if saved == nil { try HubInferenceKey.save(clientKey) }
         } catch { throw WizardError.keychainBeforeChange }
+        try Task.checkCancellation() // last point where a cancel leaves the hub untouched
         _ = try HubConfigText.write(updated, to: path)
         await adoptPort(of: updated, monitor)
         let running = await ProxyClient().health()
@@ -119,6 +126,14 @@ import T3ProxyCore
         PendingManagementKey.remove()
         await monitor.refresh()
         return "CLIProxyAPI is configured, running on 127.0.0.1:\(HubPort.current()) and only reachable from this Mac."
+    }
+
+    /// Whether the hub accepts `key` as its management key, asked on a separate client so a wrong key never touches
+    /// the app's saved key or its rejected-key lock. nil when the hub couldn't be asked.
+    static func hubAccepts(_ key: String) async -> Bool? {
+        do { _ = try await ManagementClient(endpoint: .configured()).routingConfig(key: key); return true }
+        catch ProxyError.unauthorized { return false }
+        catch { return nil }
     }
 
     /// Follows the config's `server.port` so the app and the launchers talk to the hub.

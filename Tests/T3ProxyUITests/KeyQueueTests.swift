@@ -23,6 +23,23 @@ import Testing
         #expect(probe.maxRunning == 1 && probe.order.count == 5)
     }
 
+    @Test func cancellingAQueuedOperationKeepsItFromStarting() async throws {
+        let status = ProxySetupStatus(), probe = Probe()
+        let first = Task { @MainActor in try await status.exclusive { try await Task.sleep(for: .milliseconds(100)) } }
+        await Task.yield()
+        let second = Task { @MainActor in try await status.exclusive { probe.order.append(2) } }
+        await Task.yield()
+        second.cancel()
+        await #expect(throws: CancellationError.self) { try await second.value }
+        try await first.value
+        #expect(probe.order.isEmpty)
+        // A running operation sees the cancel too.
+        let running = Task { @MainActor in try await status.exclusive { try await Task.sleep(for: .seconds(5)) } }
+        try await Task.sleep(for: .milliseconds(20))
+        running.cancel()
+        await #expect(throws: CancellationError.self) { try await running.value }
+    }
+
     @Test func aFailureDoesNotBlockTheNextOperation() async throws {
         let status = ProxySetupStatus()
         await #expect(throws: CancellationError.self) { _ = try await status.exclusive { throw CancellationError() } }
