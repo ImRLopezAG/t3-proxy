@@ -156,8 +156,9 @@ public enum SamplePreview {
     /// Getting Started still in the no-key state. Form/ScrollView don't render offscreen, so sections stack in a VStack.
     @MainActor public static func renderGettingStarted(to dir: URL, port: Int = HubPort.defaultPort) throws {
         let c = PanelContent(reachability: .live, management: .noKey, endpoint: ProxyEndpoint(port: port).label, accounts: [], updatedAt: nil)
-        let list = SetupChecklist(c, t3Connected: false, recorder: .off)
+        let list = SetupChecklist(c, t3Connected: false, recorder: .off, status: ProxySetupStatus(hubKey: false, providers: false))
         for dark in [true, false] {
+            try still(SetupGuideCard(list: list, openSettings: {}), dark: dark, to: dir.appendingPathComponent("setup-card-\(dark ? "dark" : "light").png"))
             let v = VStack(alignment: .leading, spacing: 12) { GettingStartedSections(list: list, port: port) { _ in } }
                 .frame(width: 520, alignment: .leading).padding(20).fixedSize(horizontal: false, vertical: true)
                 .background(dark ? Color(hex: 0x202020) : Color(hex: 0xF5F5F5))

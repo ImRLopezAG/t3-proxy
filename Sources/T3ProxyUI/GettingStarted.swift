@@ -2,6 +2,42 @@ import SwiftUI
 import AppKit
 import T3ProxyCore
 
+/// T3 Code setup state for the checklists: the hub key in the Keychain and T3 Code's proxy providers.
+/// Read off the main thread on refresh (launch, Setup pane, after setup actions), never per render.
+@MainActor public final class ProxySetupStatus: ObservableObject {
+    public static let shared = ProxySetupStatus()
+    /// nil until first read.
+    @Published private(set) var hasHubKey: Bool?
+    /// nil when T3 Code isn't installed (or not read yet); then these steps don't apply.
+    @Published private(set) var providers: Bool?
+    init(hubKey: Bool? = nil, providers: Bool? = nil) { hasHubKey = hubKey; self.providers = providers }
+    public func refresh() async {
+        let (key, providers) = await Task.detached(priority: .utility) {
+            (HubInferenceKey.exists, T3CodeLocal.proxyProvidersInstalled())
+        }.value
+        hasHubKey = key; self.providers = providers
+    }
+}
+
+/// Opens Settings → Setup once after install (or after an update that added setup steps) when something is missing.
+@MainActor public func openSetupGuideIfNeeded(monitor: Monitor, show: @escaping () -> Void) {
+    let shownKey = "onboarding.setupGuide.v2"
+    guard !UserDefaults.standard.bool(forKey: shownKey) else { return }
+    Task { @MainActor in
+        await monitor.refresh()
+        await ProxySetupStatus.shared.refresh()
+        let content = PanelContent(reachability: monitor.reachability, management: monitor.management,
+                                   endpoint: monitor.endpointLabel, accounts: [], updatedAt: nil)
+        UserDefaults.standard.set(true, forKey: shownKey)
+        guard SetupChecklist(content, t3Connected: false, recorder: .off).needsSetup else { return }
+        SettingsRouter.shared.pane = .gettingStarted
+        show()
+    }
+}
+
+/// Opens Settings → Setup from outside the UI module (status-item menu).
+@MainActor public func routeToSetupGuide() { SettingsRouter.shared.pane = .gettingStarted }
+
 /// What a new install still needs. Built from live state; nothing here runs a command or reads a key.
 struct SetupChecklist: Equatable {
     var endpoint: String
@@ -12,13 +48,30 @@ struct SetupChecklist: Equatable {
     /// The usage recorder's real state (optional step), not just its switch.
     var recorder: RecorderCheck
 
-    var keyOK: Bool { management == .connected }
-    /// The panel shows the guide until the required steps pass.
-    var needsSetup: Bool { !hubLive || !keyOK }
+    /// T3 Proxy's hub key in the Keychain (nil: not read yet).
+    var hubKey: Bool?
+    /// T3 Code's Codex Proxy / Claude Proxy instances (nil: T3 Code not installed, or not read yet).
+    var providers: Bool?
 
-    @MainActor init(_ c: PanelContent, t3Connected: Bool, recorder: RecorderCheck = recorderCheck()) {
+    var keyOK: Bool { management == .connected }
+    /// The T3 Code steps apply only when T3 Code is installed.
+    var t3Steps: Bool { providers != nil }
+    /// The panel shows the guide until the required steps pass.
+    var needsSetup: Bool { !hubLive || !keyOK || (t3Steps && (hubKey == false || providers == false)) }
+
+    @MainActor init(_ c: PanelContent, t3Connected: Bool, recorder: RecorderCheck = recorderCheck(),
+                    status: ProxySetupStatus = .shared) {
         endpoint = c.endpoint; hubLive = c.reachability == .live; hubChecking = c.reachability == .unknown
         management = c.management; self.t3Connected = t3Connected; self.recorder = recorder
+        hubKey = status.hasHubKey; providers = status.providers
+    }
+
+    var hubKeyDetail: String {
+        if hubKey == true { return "Saved in Keychain" }
+        return keyOK ? "Not created · one click in Setup" : "Needs the management key first"
+    }
+    var providersDetail: String {
+        providers == true ? "Codex Proxy and Claude Proxy are in T3 Code" : "Not set up · one click in Setup"
     }
 
     var keyDetail: String {
@@ -89,7 +142,7 @@ struct SetupGuideCard: View {
             HStack {
                 Label("Getting started", systemImage: "list.bullet.clipboard").font(.headline)
                 Spacer()
-                Button("Guide…") { open(.gettingStarted) }.buttonStyle(.borderless).font(.caption)
+                Button("Open Setup…") { open(.gettingStarted) }.buttonStyle(.borderless).font(.caption)
             }
             CheckRow(state: list.hubLive ? .ok : list.hubChecking ? .checking : .missing,
                      title: "Hub running on \(list.endpoint)",
@@ -97,6 +150,12 @@ struct SetupGuideCard: View {
                      button: list.hubLive ? nil : "Port…", action: { open(.connection) })
             CheckRow(state: list.keyOK ? .ok : .missing, title: "Management key", detail: list.keyDetail,
                      button: list.keyOK ? nil : "Set Key…", action: { open(.connection) })
+            if list.t3Steps {
+                CheckRow(state: list.hubKey == true ? .ok : .missing, title: "Hub key for T3 Code", detail: list.hubKeyDetail,
+                         button: list.hubKey == true ? nil : "Create…", action: { open(.gettingStarted) })
+                CheckRow(state: list.providers == true ? .ok : .missing, title: "T3 Code providers", detail: list.providersDetail,
+                         button: list.providers == true ? nil : "Set Up…", action: { open(.gettingStarted) })
+            }
             CheckRow(state: list.t3Connected ? .ok : .optional, title: "T3 Code connected",
                      detail: list.t3Connected ? "Threads tab is live" : "Optional · for the Threads tab",
                      button: list.t3Connected ? nil : "Connect…", action: { open(.t3code) })
@@ -113,6 +172,7 @@ struct GettingStartedPane: View {
     @ObservedObject private var t3 = T3CodeModel.shared()
     @ObservedObject private var router = SettingsRouter.shared
     @ObservedObject private var recorder = UsageRecorderModel.shared
+    @ObservedObject private var setupStatus = ProxySetupStatus.shared
 
     var body: some View {
         let content = PanelContent(reachability: monitor.reachability, management: monitor.management,
@@ -123,9 +183,10 @@ struct GettingStartedPane: View {
         }
             .formStyle(.grouped)
             .navigationTitle("Getting Started")
+            .task { await setupStatus.refresh() }
             .toolbar {
                 ToolbarItem {
-                    Button { Task { await monitor.refresh() } } label: { Label("Check Now", systemImage: "arrow.clockwise") }
+                    Button { Task { await monitor.refresh(); await setupStatus.refresh() } } label: { Label("Check Now", systemImage: "arrow.clockwise") }
                         .disabled(monitor.refreshing)
                 }
             }
@@ -144,6 +205,12 @@ struct GettingStartedSections: View {
                      title: "Hub running on \(list.endpoint)", detail: list.hubLive ? "CLIProxyAPI answers" : "Nothing answers yet")
             CheckRow(state: list.keyOK ? .ok : .missing, title: "Management key", detail: list.keyDetail,
                      button: "Connection…", action: { go(.connection) })
+            if list.t3Steps {
+                CheckRow(state: list.hubKey == true ? .ok : .missing, title: "Hub key for T3 Code",
+                         detail: list.hubKey == true ? "Saved in Keychain" : list.keyOK ? "Not created · use Create Key below" : "Needs the management key first")
+                CheckRow(state: list.providers == true ? .ok : .missing, title: "T3 Code providers",
+                         detail: list.providers == true ? "Codex Proxy and Claude Proxy are in T3 Code" : "Not set up · use Set Up Providers below")
+            }
             CheckRow(state: list.t3Connected ? .ok : .optional, title: "T3 Code connected",
                      detail: list.t3Connected ? "Threads tab is live" : "Optional", button: "T3 Code…", action: { go(.t3code) })
             switch list.recorder {

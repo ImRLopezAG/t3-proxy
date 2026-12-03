@@ -138,6 +138,7 @@ final class ProxyClientSetupModel: ObservableObject {
                 let result = try await mutate { try ConnectorSetup(helper: helper, codex: codex.executable, claude: claude.executable, hubPort: port, connections: connections).install() }
                 try Task.checkCancellation()
                 message = result.changed.isEmpty ? "Setup is current. Start fresh proxy sessions to load managed connections." : "Configured \(result.changed.count) files and links. Start fresh proxy sessions. Registration is complete; inference and MCP access still need separate checks."
+                await ProxySetupStatus.shared.refresh()
                 onChange?()
             } catch is CancellationError { }
             catch { if !Task.isCancelled { message = (error as? ConnectorSetupError)?.localizedDescription ?? "Setup failed. Check profile files and private backups before retrying." } }
@@ -147,7 +148,10 @@ final class ProxyClientSetupModel: ObservableObject {
     var onChange: (() -> Void)?
     @Published private(set) var hasHubKey = false
     func refreshKeyState() {
-        Task { @MainActor in hasHubKey = await Task.detached { HubInferenceKey.exists }.value }
+        Task { @MainActor in
+            hasHubKey = await Task.detached { HubInferenceKey.exists }.value
+            await ProxySetupStatus.shared.refresh()
+        }
     }
     /// Generates a client key, saves it in the Keychain and adds it to the hub. The key is never shown.
     func generateHubKey(_ monitor: Monitor) {

@@ -38,6 +38,7 @@ struct OverviewTab: View {
     var openSettings: () -> Void = {}
     @ObservedObject private var forecaster = QuotaForecaster.shared
     @ObservedObject private var t3 = T3CodeModel.shared()
+    @ObservedObject private var setupStatus = ProxySetupStatus.shared
     @Environment(\.colorScheme) private var s
     var body: some View {
         let t = Theme(s)
