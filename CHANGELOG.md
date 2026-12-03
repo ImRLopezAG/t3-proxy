@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.4 — Unreleased
+## 0.3.4 — 2026-12-03
 
 - **Set up from scratch.** Settings → T3 Proxy → Setup has a **Set Up Everything** button that installs CLIProxyAPI with Homebrew, configures and starts it, installs Codex CLI and Claude Code if they're missing, and creates the Codex Proxy and Claude Proxy folders and T3 Code providers. Each step can also be run on its own.
 - Configuring the hub creates its management key, limits it to this Mac (a fresh Homebrew install listens on every network interface), and replaces the template's placeholder client keys with a real one. The config is backed up first. A hub that T3 Proxy already manages is never reconfigured.
