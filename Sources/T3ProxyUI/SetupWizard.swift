@@ -64,18 +64,32 @@ import T3ProxyCore
     }
 
     /// Creates the management key and a client key when needed, limits the hub to this Mac when it takes the config
-    /// over, starts or restarts the service, then saves the keys. Leaves a hub this app already manages alone.
+    /// over, starts or restarts the service, then hands the keys to the app. Leaves a hub this app already manages
+    /// alone. Runs in the shared key queue so it never overlaps automatic key work or Create Key.
     func configureHubStep(_ monitor: Monitor, replaceExisting: Bool = false) async throws -> String? {
+        try await ProxySetupStatus.shared.exclusive { try await self.configureHub(monitor, replaceExisting: replaceExisting) }
+    }
+
+    private func configureHub(_ monitor: Monitor, replaceExisting: Bool) async throws -> String? {
         rescan()
         guard let path = install.configPath else { throw WizardError.noConfig(install.prefix.map { $0 + "/etc/cliproxyapi.conf" } ?? "cliproxyapi.conf") }
-        if monitor.management == .connected, await ProxyClient().health() { return nil } // already working
         let text = try String(contentsOfFile: path, encoding: .utf8)
+        try HubConfigText.validate(text)
+        // Talk to the hub on the port its config uses before any health check.
+        await adoptPort(of: text, monitor)
+        if monitor.management == .connected, await ProxyClient().health() { return nil } // already working
         let enabled = HubConfigText.managementEnabled(text)
+        // Finish an earlier run whose new key never reached the app.
+        if enabled, let pending = await Task.detached(operation: { PendingManagementKey.load() }).value {
+            try await startHubIfNeeded()
+            guard await monitor.setKey(pending) == .saved else { throw WizardError.keychain }
+            PendingManagementKey.remove()
+            await monitor.refresh()
+            if monitor.management == .connected { return "Finished configuring CLIProxyAPI." }
+        }
         // The app already holds a key for a configured hub: never replace it, only make sure the hub runs.
         if enabled && monitor.hasKey && monitor.management != .rejected {
-            guard !(await ProxyClient().health()) else { await monitor.refresh(); return nil }
-            try await brewRun("Starting CLIProxyAPI…", ["services", "start", "cliproxyapi"])
-            try await waitForHub()
+            guard try await startHubIfNeeded() else { await monitor.refresh(); return nil }
             await monitor.refresh()
             return "Started CLIProxyAPI."
         }
@@ -90,20 +104,36 @@ import T3ProxyCore
         let needsClient = !HubConfigText.clientKeys(text).contains(clientKey)
         let edit = HubConfigEdit(managementSecret: secret, clientKey: needsClient ? clientKey : nil, loopbackOnly: true)
         let updated = try HubConfigText.apply(edit, to: text)
+        // Both keys are in the Keychain before the config changes, so a failed start or a cancel can be finished
+        // by running setup again. The management key reaches the app only once the hub runs with it.
+        do {
+            try PendingManagementKey.save(secret)
+            if saved == nil { try HubInferenceKey.save(clientKey) }
+        } catch { throw WizardError.keychainBeforeChange }
         _ = try HubConfigText.write(updated, to: path)
-        // Follow the hub's port so the app and the launchers talk to it.
-        if let port = HubConfigText.port(updated), HubPort.isValid(port), port != HubPort.current() {
-            _ = HubPort.save(port); await monitor.setEndpoint(ProxyEndpoint(port: port))
-        }
-        activity = "Starting CLIProxyAPI…"
+        await adoptPort(of: updated, monitor)
         let running = await ProxyClient().health()
         try await brewRun(running ? "Restarting CLIProxyAPI…" : "Starting CLIProxyAPI…", ["services", running ? "restart" : "start", "cliproxyapi"])
         try await waitForHub()
-        // Keys are saved only once the hub runs with them, so the app never sends a key the hub would reject.
-        if saved == nil { try? HubInferenceKey.save(clientKey) }
         guard await monitor.setKey(secret) == .saved else { throw WizardError.keychain }
+        PendingManagementKey.remove()
         await monitor.refresh()
         return "CLIProxyAPI is configured, running on 127.0.0.1:\(HubPort.current()) and only reachable from this Mac."
+    }
+
+    /// Follows the config's `server.port` so the app and the launchers talk to the hub.
+    private func adoptPort(of text: String, _ monitor: Monitor) async {
+        guard let port = HubConfigText.port(text), HubPort.isValid(port), port != HubPort.current() else { return }
+        _ = HubPort.save(port); await monitor.setEndpoint(ProxyEndpoint(port: port))
+    }
+
+    /// Starts the service when the hub doesn't answer. Returns whether it had to start it.
+    @discardableResult
+    private func startHubIfNeeded() async throws -> Bool {
+        guard !(await ProxyClient().health()) else { return false }
+        try await brewRun("Starting CLIProxyAPI…", ["services", "start", "cliproxyapi"])
+        try await waitForHub()
+        return true
     }
 
     private func waitForHub() async throws {
@@ -157,15 +187,16 @@ import T3ProxyCore
 }
 
 enum WizardError: Error, LocalizedError {
-    case noHomebrew, installFailed(String), noConfig(String), existingKey, hubDidNotStart, keychain
+    case noHomebrew, installFailed(String), noConfig(String), existingKey, hubDidNotStart, keychain, keychainBeforeChange
     var errorDescription: String? {
         switch self {
         case .noHomebrew: "Homebrew is needed to install CLIProxyAPI. Install it from brew.sh, then run setup again."
         case .installFailed(let what): "\(what) didn't install. Check Homebrew's output and try again."
         case .noConfig(let path): "CLIProxyAPI's config wasn't found at \(path). Reinstall it with Homebrew, then run setup again."
         case .existingKey: "CLIProxyAPI already has a management key that T3 Proxy doesn't know. Paste it in CLIProxyAPI → Connection, or replace it."
-        case .hubDidNotStart: "CLIProxyAPI didn't start. Its config was backed up next to it (cliproxyapi.conf.t3-backup-…)."
-        case .keychain: "The hub is configured, but its management key couldn't be saved in the Keychain. Run setup again and replace the key."
+        case .hubDidNotStart: "CLIProxyAPI didn't start. Its new keys are saved, so Configure finishes the job once it runs. The old config is backed up next to it (cliproxyapi.conf.t3-backup-…)."
+        case .keychain: "The hub is configured, but the app couldn't take its management key. Run Configure again to finish."
+        case .keychainBeforeChange: "The new keys couldn't be saved in the Keychain, so the hub's config wasn't changed."
         }
     }
 }

@@ -85,6 +85,17 @@ import Testing
         #expect(throws: HubConfigError.self) { try HubConfigText.apply(.init(clientKey: "k"), to: "access:\n  api-keys: [\"a\"]\n") }
     }
 
+    @Test func refusesLayoutsItCannotEditSafely() {
+        for bad in ["management: {secret-key: old-secret}\n", "management: &m\n  secret-key: x\n",
+                    "management:\n    secret-key: \"\"\n", "management:\n\tsecret-key: \"\"\n",
+                    "server:\n  port: 1\nserver:\n  host: \"\"\n", "access: {api-keys: [a]}\n"] {
+            #expect(throws: HubConfigError.self, "\(bad)") { try HubConfigText.validate(bad) }
+            #expect(throws: HubConfigError.self) { try HubConfigText.apply(.init(managementSecret: "n"), to: bad) }
+        }
+        #expect(throws: Never.self) { try HubConfigText.validate(template) }
+        #expect(throws: Never.self) { try HubConfigText.validate("management:  # comment\n  secret-key: \"\"\n") }
+    }
+
     @Test func nestedKeysWithTheSameNameAreNotTouched() throws {
         let text = "management:\n  secret-key: \"$2a$hashed\"\nplugins:\n  sub:\n    secret-key: \"plugin\"\n"
         #expect(HubConfigText.managementEnabled(text))
@@ -103,7 +114,8 @@ import Testing
         #expect(try String(contentsOfFile: path, encoding: .utf8) == "new\n")
         #expect(try String(contentsOfFile: backup, encoding: .utf8) == template)
         #expect((try FileManager.default.attributesOfItem(atPath: backup)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
-        #expect((try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?.intValue == 0o644)
+        // The config now holds keys: never left readable by other users.
+        #expect((try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
     }
 }
 

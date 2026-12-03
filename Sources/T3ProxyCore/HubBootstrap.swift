@@ -88,6 +88,7 @@ public enum HubConfigText {
     static func scalar(_ line: String) -> String {
         guard let colon = line.firstIndex(of: ":") else { return "" }
         var v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        if v.hasPrefix("#") { return "" }
         if let q = v.first, q == "\"" || q == "'" {
             v.removeFirst()
             if let end = v.firstIndex(of: q) { return String(v[..<end]) }
@@ -103,6 +104,24 @@ public enum HubConfigText {
         let l = lines(text)
         guard let b = self.block(block, in: l), let i = child(key, of: b, in: l) else { return nil }
         return scalar(l[i])
+    }
+
+    /// Refuses layouts this editor can't read or change safely: the owned blocks written inline (`{…}`, anchors),
+    /// children not indented with two spaces, tabs, or a block that appears twice. Call before reading or writing.
+    public static func validate(_ text: String) throws {
+        let l = lines(text)
+        for name in ["server", "management", "access"] {
+            let headers = l.indices.filter { isTopLevel(l[$0]) && keyName(l[$0]) == name }
+            guard let h = headers.first else { continue }
+            guard headers.count == 1 else { throw HubConfigError.unsupported("\(name) appears twice") }
+            guard scalar(l[h]).isEmpty else { throw HubConfigError.unsupported("\(name) written inline") }
+            guard let b = block(name, in: l) else { continue }
+            let body = (b.header + 1..<b.end).filter { let t = l[$0].trimmingCharacters(in: .whitespaces); return !t.isEmpty && !t.hasPrefix("#") }
+            if body.contains(where: { l[$0].prefix(while: { $0 == " " || $0 == "\t" }).contains("\t") }) {
+                throw HubConfigError.unsupported("tabs in \(name)")
+            }
+            if let first = body.first, indent(l[first]) != 2 { throw HubConfigError.unsupported("\(name) not indented with two spaces") }
+        }
     }
 
     /// True when the management API is on (a non-empty `management.secret-key`, plaintext or hashed).
@@ -141,6 +160,7 @@ public enum HubConfigText {
     }
 
     public static func apply(_ edit: HubConfigEdit, to text: String) throws -> String {
+        try validate(text)
         var l = lines(text)
         func setChild(_ blockName: String, _ key: String, _ literal: String) {
             let line = "  \(key): \(literal)"
@@ -173,15 +193,15 @@ public enum HubConfigText {
         return l.joined(separator: "\n") + "\n"
     }
 
-    /// Writes a private backup next to the config, then replaces it atomically with the same permissions.
+    /// Writes a private backup next to the config, then replaces it atomically. The new config holds keys, so it is
+    /// always private to this user (0600), whatever its mode was.
     public static func write(_ text: String, to path: String) throws -> String {
         let url = URL(fileURLWithPath: path)
         let attrs = try FileManager.default.attributesOfItem(atPath: path)
         guard attrs[.type] as? FileAttributeType == .typeRegular else { throw HubConfigError.unsupported("the config is not a regular file") }
-        let mode = (attrs[.posixPermissions] as? NSNumber)?.uint16Value ?? 0o600
         let backup = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".t3-backup-" + UUID().uuidString.prefix(8))
         try ConnectorFiles.write(try Data(contentsOf: url), to: backup, mode: 0o600, replacing: false)
-        try ConnectorFiles.write(Data(text.utf8), to: url, mode: mode_t(mode))
+        try ConnectorFiles.write(Data(text.utf8), to: url, mode: 0o600)
         return backup.path
     }
 }
@@ -230,4 +250,16 @@ public enum HubCommand {
         func append(_ s: String) { lock.lock(); lines.append(s); if lines.count > 3 { lines.removeFirst() }; lock.unlock() }
         var text: String { lock.lock(); defer { lock.unlock() }; return lines.joined(separator: " ") }
     }
+}
+
+/// A management key setup wrote into the hub's config but hasn't handed to the app yet (the hub didn't start, setup
+/// was cancelled, or the Keychain failed). Kept in the Keychain so running setup again can finish without a new key.
+public enum PendingManagementKey {
+    static let store = ConnectorCredentialStore(account: "hub-setup-pending-management")
+    public static func load() -> String? {
+        guard let t = (try? store.load())?.accessToken, !t.isEmpty else { return nil }
+        return t
+    }
+    public static func save(_ key: String) throws { try store.save(.init(accessToken: key)) }
+    public static func remove() { try? store.remove() }
 }

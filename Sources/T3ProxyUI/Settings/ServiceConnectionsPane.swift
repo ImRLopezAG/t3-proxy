@@ -149,7 +149,7 @@ final class ProxyClientSetupModel: ObservableObject {
             defer { busy = false; committing = false }
             committing = true
             do {
-                switch try await monitor.provisionHubInferenceKey() {
+                switch try await ProxySetupStatus.shared.exclusive({ try await monitor.provisionHubInferenceKey() }) {
                 case .created:
                     message = replacing
                         ? "New hub key created and saved in the Keychain. The previous key stays in the hub's client keys until you remove it in Routing. Start fresh proxy sessions to use it."

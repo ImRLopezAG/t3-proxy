@@ -14,8 +14,19 @@ import T3ProxyCore
     init(hubKey: Bool? = nil, providers: Bool? = nil) { hasHubKey = hubKey; self.providers = providers }
     /// What the last automatic key check did, for the Setup section. Never contains the key.
     @Published private(set) var autoNote: String?
-    private var autoRunning = false
     private var attemptedEpoch: Int?
+    /// Every hub-key change (automatic check, Create Key, hub configuration) runs here one at a time, so two of
+    /// them can never provision against the same revision and undo each other.
+    private var tail: Task<Void, Never> = Task {}
+    func exclusive<T: Sendable>(_ op: @escaping @MainActor () async throws -> T) async throws -> T {
+        let previous = tail
+        let run = Task { @MainActor () -> Result<T, Error> in
+            await previous.value
+            do { return .success(try await op()) } catch { return .failure(error) }
+        }
+        tail = Task { _ = await run.value }
+        return try await run.value.get()
+    }
     private var watcher: AnyCancellable?
 
     /// Ensures the hub key whenever the management key becomes usable (launch, new key, hub back up).
@@ -31,14 +42,13 @@ import T3ProxyCore
     /// Returns a sentence for the UI, or nil when nothing was needed or possible.
     @discardableResult
     func ensureKey(_ monitor: Monitor, force: Bool = false) async -> String? {
-        guard !autoRunning, monitor.management == .connected, force || attemptedEpoch != monitor.keyEpoch else { return nil }
+        guard monitor.management == .connected, force || attemptedEpoch != monitor.keyEpoch else { return nil }
+        attemptedEpoch = monitor.keyEpoch // claimed before the first suspension
         let needed = await Task.detached(priority: .utility) { T3CodeLocal.managedLauncherInUse() }.value
         guard needed || force else { return nil }
-        autoRunning = true; defer { autoRunning = false }
-        attemptedEpoch = monitor.keyEpoch
         let note: String?
         do {
-            switch try await monitor.ensureHubInferenceKey() {
+            switch try await exclusive({ try await monitor.ensureHubInferenceKey() }) {
             case .present: note = nil
             case .created(.created): note = "Created a hub key for Codex Proxy and Claude Proxy and saved it in the Keychain."
             case .created(.uncertain): note = "Created a hub key, but the hub didn't confirm it. It's saved in the Keychain; Check Now shows whether the hub accepted it."
