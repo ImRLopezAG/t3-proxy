@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.3 — Unreleased
+## 0.3.3 — 2026-12-03
 
 - The setup guide opens by itself after install (and once after this update) when something is still missing.
 - The panel's Getting started card and Settings → T3 Proxy → Setup now include the T3 Code steps: **Hub key for T3 Code** and **T3 Code providers**, each one click away. The card stays until they are done.
