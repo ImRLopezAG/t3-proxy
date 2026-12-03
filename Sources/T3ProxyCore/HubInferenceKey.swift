@@ -29,6 +29,8 @@ public enum HubInferenceKey {
     }
 
     static func store() -> ConnectorCredentialStore { .init(account: account) }
+    /// Saves `key` as the launchers' hub key (setup that wrote it into the hub's config itself).
+    public static func save(_ key: String) throws { try store().save(.init(accessToken: key)) }
 
     /// The saved key, or nil when none is saved or the Keychain can't be read.
     public static func load() -> String? {
@@ -75,8 +77,54 @@ public enum HubInferenceKey {
     }
 }
 
+extension HubInferenceKey {
+    public enum EnsureResult: Sendable, Equatable {
+        /// The saved key is already one of the hub's client keys.
+        case present
+        /// No key was saved; a new one was created (see `Outcome`).
+        case created(Outcome)
+        /// The saved key was missing from the hub and was added back unchanged.
+        case readded
+    }
+
+    /// Makes sure T3 Proxy's launchers have a key the hub accepts: creates one when none is saved, and adds the
+    /// saved key back when the hub no longer lists it. The saved key is never replaced here.
+    @MainActor static func ensure(saved: String?, hubDigests: () async throws -> Set<Data>,
+                                  readd: (String) async throws -> Void,
+                                  provision: () async throws -> Outcome) async throws -> EnsureResult {
+        guard let saved else { return .created(try await provision()) }
+        if try await hubDigests().contains(T3CodeLocal.digest(saved)) { return .present }
+        do { try await readd(saved) } catch RoutingError.invalidKey { return .present } // added meanwhile
+        return .readded
+    }
+}
+
 @MainActor
 extension Monitor {
+    /// See `HubInferenceKey.ensure`. Never sends a missing or rejected management key.
+    public func ensureHubInferenceKey() async throws -> HubInferenceKey.EnsureResult {
+        guard hasKey, management == .connected else { throw HubInferenceKey.Failure.noManagementKey }
+        let saved = await Task.detached { HubInferenceKey.load() }.value
+        return try await HubInferenceKey.ensure(saved: saved, hubDigests: {
+            switch await self.t3CodeHubKeys() {
+            case .digests(let set): return set
+            case .noKey: throw HubInferenceKey.Failure.noManagementKey
+            case .rejected: throw HubInferenceKey.Failure.rejected
+            case .failed: throw HubInferenceKey.Failure.hub
+            }
+        }, readd: { key in
+            do {
+                try await self.management { client, mk in
+                    let revision = try await client.routingConfig(key: mk).revision
+                    try await client.changeClientKey(.add(key), revision: revision, key: mk)
+                }
+            } catch RoutingError.invalidKey { throw RoutingError.invalidKey }
+            catch ManagementError.locked { throw HubInferenceKey.Failure.noManagementKey }
+            catch ProxyError.unauthorized { throw HubInferenceKey.Failure.rejected }
+            catch { throw HubInferenceKey.Failure.hub }
+        }, provision: { try await self.provisionHubInferenceKey() })
+    }
+
     /// Creates a fresh hub client key for T3 Proxy's launchers. See `HubInferenceKey.provision`.
     public func provisionHubInferenceKey() async throws -> HubInferenceKey.Outcome {
         guard hasKey else { throw HubInferenceKey.Failure.noManagementKey }

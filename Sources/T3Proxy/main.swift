@@ -69,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         NativePanelShortcut.shared.start { [weak self] in self?.toggle() }
         Task { await ProxySetupStatus.shared.refresh() }
+        ProxySetupStatus.shared.start(monitor: monitor)
         openSetupGuideIfNeeded(monitor: monitor) { [weak self] in self?.showSettings() }
         monitor.start()
         LiveQuotaModel.shared(for: monitor).start()
@@ -343,6 +344,7 @@ if let i = args.firstIndex(of: "--render-preview"), i + 1 < args.count {
         try! SamplePreview.renderCards(to: dir)
         try! SamplePreview.renderQuotaStress(to: dir)
         try! SamplePreview.renderThreads(to: dir)
+        try! SamplePreview.renderSetupWizard(to: dir)
         let empty = PanelContent(reachability: .live, management: .noKey, endpoint: ProxyEndpoint.configured().label, accounts: [], updatedAt: nil)
         try! SamplePreview.render(empty, tab: .overview, dark: true, to: dir.appendingPathComponent("nokey-dark.png"))
         try! SamplePreview.render(empty, tab: .overview, dark: false, to: dir.appendingPathComponent("nokey-light.png"))

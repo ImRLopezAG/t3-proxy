@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 import T3ProxyCore
 
 /// T3 Code setup state for the checklists: the hub key in the Keychain and T3 Code's proxy providers.
@@ -11,6 +12,46 @@ import T3ProxyCore
     /// nil when T3 Code isn't installed (or not read yet); then these steps don't apply.
     @Published private(set) var providers: Bool?
     init(hubKey: Bool? = nil, providers: Bool? = nil) { hasHubKey = hubKey; self.providers = providers }
+    /// What the last automatic key check did, for the Setup section. Never contains the key.
+    @Published private(set) var autoNote: String?
+    private var autoRunning = false
+    private var attemptedEpoch: Int?
+    private var watcher: AnyCancellable?
+
+    /// Ensures the hub key whenever the management key becomes usable (launch, new key, hub back up).
+    public func start(monitor: Monitor) {
+        watcher = monitor.$management.removeDuplicates().sink { [weak self, weak monitor] state in
+            guard state == .connected, let self, let monitor else { return }
+            Task { @MainActor in await self.ensureKey(monitor) }
+        }
+    }
+
+    /// Creates or re-registers the hub key when a T3 Proxy launcher needs it. Without `force`, runs at most once per
+    /// management key, and only when T3 Code actually uses T3 Proxy's launchers (hand-made setups are left alone).
+    /// Returns a sentence for the UI, or nil when nothing was needed or possible.
+    @discardableResult
+    func ensureKey(_ monitor: Monitor, force: Bool = false) async -> String? {
+        guard !autoRunning, monitor.management == .connected, force || attemptedEpoch != monitor.keyEpoch else { return nil }
+        let needed = await Task.detached(priority: .utility) { T3CodeLocal.managedLauncherInUse() }.value
+        guard needed || force else { return nil }
+        autoRunning = true; defer { autoRunning = false }
+        attemptedEpoch = monitor.keyEpoch
+        let note: String?
+        do {
+            switch try await monitor.ensureHubInferenceKey() {
+            case .present: note = nil
+            case .created(.created): note = "Created a hub key for Codex Proxy and Claude Proxy and saved it in the Keychain."
+            case .created(.uncertain): note = "Created a hub key, but the hub didn't confirm it. It's saved in the Keychain; Check Now shows whether the hub accepted it."
+            case .readded: note = "The hub had lost T3 Proxy's key, so it was added back."
+            }
+        } catch {
+            note = "Couldn't set up the hub key automatically: " + ((error as? LocalizedError)?.errorDescription ?? "unknown error.")
+        }
+        if let note { autoNote = note }
+        await refresh()
+        return note
+    }
+
     public func refresh() async {
         let (key, providers) = await Task.detached(priority: .utility) {
             (HubInferenceKey.exists, T3CodeLocal.proxyProvidersInstalled())
@@ -21,7 +62,7 @@ import T3ProxyCore
 
 /// Opens Settings → Setup once after install (or after an update that added setup steps) when something is missing.
 @MainActor public func openSetupGuideIfNeeded(monitor: Monitor, show: @escaping () -> Void) {
-    let shownKey = "onboarding.setupGuide.v2"
+    let shownKey = "onboarding.setupGuide.v3"
     guard !UserDefaults.standard.bool(forKey: shownKey) else { return }
     Task { @MainActor in
         await monitor.refresh()
@@ -68,7 +109,7 @@ struct SetupChecklist: Equatable {
 
     var hubKeyDetail: String {
         if hubKey == true { return "Saved in Keychain" }
-        return keyOK ? "Not created · one click in Setup" : "Needs the management key first"
+        return keyOK ? "Not created · Set Up Providers creates it" : "Needs the management key first"
     }
     var providersDetail: String {
         providers == true ? "Codex Proxy and Claude Proxy are in T3 Code" : "Not set up · one click in Setup"
@@ -146,10 +187,10 @@ struct SetupGuideCard: View {
             }
             CheckRow(state: list.hubLive ? .ok : list.hubChecking ? .checking : .missing,
                      title: "Hub running on \(list.endpoint)",
-                     detail: list.hubLive ? "CLIProxyAPI answers" : "Install and start cliproxyapi, or change the port",
-                     button: list.hubLive ? nil : "Port…", action: { open(.connection) })
+                     detail: list.hubLive ? "CLIProxyAPI answers" : "Setup installs and starts it for you",
+                     button: list.hubLive ? nil : "Set Up…", action: { open(.gettingStarted) })
             CheckRow(state: list.keyOK ? .ok : .missing, title: "Management key", detail: list.keyDetail,
-                     button: list.keyOK ? nil : "Set Key…", action: { open(.connection) })
+                     button: list.keyOK ? nil : "Set Up…", action: { open(.gettingStarted) })
             if list.t3Steps {
                 CheckRow(state: list.hubKey == true ? .ok : .missing, title: "Hub key for T3 Code", detail: list.hubKeyDetail,
                          button: list.hubKey == true ? nil : "Create…", action: { open(.gettingStarted) })
@@ -177,9 +218,11 @@ struct GettingStartedPane: View {
     var body: some View {
         let content = PanelContent(reachability: monitor.reachability, management: monitor.management,
                                    endpoint: monitor.endpointLabel, accounts: [], updatedAt: nil)
-        Form { GettingStartedSections(list: SetupChecklist(content, t3Connected: t3.status.isConnected),
-                                      port: monitor.endpoint.port, monitor: monitor) { router.pane = $0 }
-            ClientSetupSnippets(base: monitor.endpoint.base.absoluteString)
+        Form {
+            SetupWizardSection(monitor: monitor)
+            GettingStartedSections(list: SetupChecklist(content, t3Connected: t3.status.isConnected),
+                                   port: monitor.endpoint.port, monitor: monitor) { router.pane = $0 }
+            Section("Use the hub from a terminal") { DisclosureGroup("Snippets") { ClientSetupSnippets(base: monitor.endpoint.base.absoluteString) } }
         }
             .formStyle(.grouped)
             .navigationTitle("Getting Started")
@@ -207,7 +250,7 @@ struct GettingStartedSections: View {
                      button: "Connection…", action: { go(.connection) })
             if list.t3Steps {
                 CheckRow(state: list.hubKey == true ? .ok : .missing, title: "Hub key for T3 Code",
-                         detail: list.hubKey == true ? "Saved in Keychain" : list.keyOK ? "Not created · use Create Key below" : "Needs the management key first")
+                         detail: list.hubKey == true ? "Saved in Keychain" : list.keyOK ? "Not created · Set Up Providers creates it" : "Needs the management key first")
                 CheckRow(state: list.providers == true ? .ok : .missing, title: "T3 Code providers",
                          detail: list.providers == true ? "Codex Proxy and Claude Proxy are in T3 Code" : "Not set up · use Set Up Providers below")
             }
@@ -227,18 +270,15 @@ struct GettingStartedSections: View {
             Text("Checks update live. Hub checks use 127.0.0.1.").font(.footnote).foregroundStyle(.secondary)
         }
         ProxyClientSetupSection(monitor: monitor)
-        Section("1 · Install and run the hub") {
-            step("T3 Proxy reads CLIProxyAPI, the local hub your tools send requests through. Install it with Homebrew:")
-            code("brew install cliproxyapi")
-            step("Start it however you like (for example as a Homebrew service). T3 Proxy does not start the hub.")
-        }
-        Section("2 · Port") {
-            step("The hub listens on 127.0.0.1:\(port). If the hub's config.yaml sets another port (the top-level port: key), change it in Settings → CLIProxyAPI → Connection. Only loopback is supported.")
-        }
-        Section("3 · Management key") {
-            step("In the hub's config.yaml, set remote-management → secret-key, then restart the hub. Paste that secret in Settings → CLIProxyAPI → Connection. It is stored in the Keychain and sent only to 127.0.0.1.")
-            step("After a rejected key, nothing is sent until you enter a different one, so the hub doesn't lock this Mac out.")
-        }
+        Section {
+            DisclosureGroup("Do it by hand instead") {
+                step("Install the hub with Homebrew and start it as a service:")
+                code("brew install cliproxyapi && brew services start cliproxyapi")
+                step("The hub listens on 127.0.0.1:\(port). If its config (\(HubInstallation.detect().configPath ?? "cliproxyapi.conf")) sets another server.port, change it in Settings → CLIProxyAPI → Connection. Only loopback is supported.")
+                step("Set management.secret-key in that config, restart the hub, and paste the same secret in Settings → CLIProxyAPI → Connection. It is stored in the Keychain and sent only to 127.0.0.1.")
+                step("After a rejected key, nothing is sent until you enter a different one, so the hub doesn't lock this Mac out.")
+            }
+        } header: { Text("Manual setup") }
         Section("Optional") {
             step("T3 Code: connect it in Settings → T3 Code to see threads that need you in the panel's Threads tab.")
             step("Usage history: turn on recording in Settings → T3 Proxy → History to keep token and cost history over time.")

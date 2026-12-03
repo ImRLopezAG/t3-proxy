@@ -112,6 +112,12 @@ public enum ClientConnectors {
         return profiles.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    /// The CLI's path in the usual install locations, or nil when it isn't installed.
+    public static func findExecutable(_ kind: T3CodeProviderKind) -> String? {
+        let path = executable(kind)
+        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+    }
+
     private static func executable(_ kind: T3CodeProviderKind, name: String? = nil) -> String {
         let name = name ?? (kind == .codex ? "codex" : "claude")
         for dir in [NSHomeDirectory() + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"] {
