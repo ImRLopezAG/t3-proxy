@@ -130,7 +130,7 @@ public final class Notifier: NSObject, ObservableObject, UNUserNotificationCente
             let tail = try await monitor.management { try await $0.logsTail(cursor: cursor, limit: 2000, key: $1) }
             AccountHealthStore.shared.setRefreshLog(AccountHealth.ingest(tail, into: &st, now: Date()))
         } catch LogsError.invalidCursor { st.logCursor = nil } catch {}
-        let salt = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
+        let salt = PeerReport.makeSalt()
         let scanned = await Task.detached(priority: .utility) { AuthDirScanner.scan(directory: AuthDirScanner.installedAuthDirectory(), salt: salt) }.value
         let now = Date()
         let entries = AccountHealth.evaluate(credentials, scanned: scanned, state: &st, now: now)

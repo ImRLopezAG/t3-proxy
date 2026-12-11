@@ -157,4 +157,13 @@ import Testing
         #expect(runner.sessions[0].terminated)
         guard case .failed = log.states.last else { Issue.record("expected failure"); return }
     }
+
+    @Test func sshConnectFailureNamingAPortIsNotReportedAsBusy() throws {
+        let runner = FakeRunner([{ s in
+            s.line(.stderr, "ssh: connect to host 100.64.0.2 port 22: Operation timed out")
+            s.exit(255)
+        }])
+        let (login, log) = try session(runner); login.start()
+        #expect(log.states.last == .failed("The login on Studio did not finish (ssh exit 255)."))
+    }
 }

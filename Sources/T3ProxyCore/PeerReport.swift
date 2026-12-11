@@ -56,8 +56,7 @@ public enum PeerReport {
     public static func decode(_ data: Data, peer: String) throws -> PeerCommand.Report {
         guard let version = try? JSONDecoder().decode(Version.self, from: data) else { throw PeerReportError.invalid(peer: peer) }
         guard version.v == 1 else { throw PeerReportError.versionMismatch(peer: peer) }
-        let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601
-        do { return try d.decode(PeerCommand.Report.self, from: data) } catch { throw PeerReportError.invalid(peer: peer) }
+        do { return try HealthSnapshot.coder.decoder.decode(PeerCommand.Report.self, from: data) } catch { throw PeerReportError.invalid(peer: peer) }
     }
 
     /// Matches fingerprints made with one salt on both Macs; only the same provider counts. Peer health comes

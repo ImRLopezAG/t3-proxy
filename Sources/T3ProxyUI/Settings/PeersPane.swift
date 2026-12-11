@@ -128,8 +128,8 @@ struct PeersPane: View {
                 }
                 .frame(minHeight: 140)
             }
-            if !(model.health.result?.duplicates ?? []).isEmpty {
-                ForEach(Array(model.health.result!.duplicates.enumerated()), id: \.offset) { _, d in
+            if let dups = model.health.result?.duplicates, !dups.isEmpty {
+                ForEach(Array(dups.enumerated()), id: \.offset) { _, d in
                     Label("\(d.provider): \(d.localLabel) on this Mac is the same login as \(d.peerLabel) on \(peer.name).", systemImage: "exclamationmark.triangle")
                 }
             }

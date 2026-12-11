@@ -7,7 +7,7 @@ public enum RemoteLoginProvider: Sendable, CaseIterable {
     public var callbackPort: Int { self == .claude ? 54545 : 1455 }
     var callbackPath: String { self == .claude ? "/callback" : "/auth/callback" }
     var loginFlag: String { self == .claude ? "-claude-login" : "-codex-login" }
-    var oauth: OAuthProvider { self == .claude ? .claude : .codex }
+    public var oauth: OAuthProvider { self == .claude ? .claude : .codex }
     public var title: String { self == .claude ? "Claude" : "Codex" }
 }
 
@@ -62,11 +62,11 @@ public final class RemoteLoginSession: @unchecked Sendable {
         onChange(.starting)
         launch(forward: true)
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
-            self?.end(.failed("The sign-in took too long and was stopped. Try again."), ifLaunch: nil, afterStart: nil)
+            self?.end(.failed("The sign-in took too long and was stopped. Try again."), ifLaunch: nil)
         }
     }
 
-    public func cancel() { end(.cancelled, ifLaunch: nil, afterStart: nil) }
+    public func cancel() { end(.cancelled, ifLaunch: nil) }
 
     /// Writes the browser's redirect URL to the peer's login. Only `http://localhost:<callback port>/…` is accepted.
     @discardableResult
@@ -98,14 +98,14 @@ public final class RemoteLoginSession: @unchecked Sendable {
             lock.lock()
             if generation == gen, !current.isTerminal { process = started; lock.unlock() } else { lock.unlock(); started.terminate() }
         } catch {
-            end(.failed((error as? PeerError)?.errorDescription ?? "ssh could not be started."), ifLaunch: gen, afterStart: nil)
+            end(.failed((error as? PeerError)?.errorDescription ?? "ssh could not be started."), ifLaunch: gen)
         }
     }
 
     /// Moves to a terminal state once. `ifLaunch` ignores stale callbacks from a replaced process.
-    private func end(_ new: RemoteLoginState, ifLaunch: Int?, afterStart: Int?) {
+    private func end(_ new: RemoteLoginState, ifLaunch: Int?) {
         lock.lock()
-        if current.isTerminal || current == .idle || (ifLaunch != nil && ifLaunch != generation) || (afterStart != nil && afterStart != generation) {
+        if current.isTerminal || current == .idle || (ifLaunch != nil && ifLaunch != generation) {
             lock.unlock(); return
         }
         current = new; generation += 1
@@ -126,7 +126,7 @@ public final class RemoteLoginSession: @unchecked Sendable {
             let note = ctx.note
             lock.unlock()
             guard let url = OAuthRules.authURL(text, for: provider.oauth) else {
-                end(.failed("The sign-in link was not from a trusted \(provider.title) host, so it was not opened."), ifLaunch: gen, afterStart: nil)
+                end(.failed("The sign-in link was not from a trusted \(provider.title) host, so it was not opened."), ifLaunch: gen)
                 return
             }
             lock.lock()
@@ -142,7 +142,7 @@ public final class RemoteLoginSession: @unchecked Sendable {
             if let r = text.range(of: "authentication saved to ", options: .caseInsensitive) { ctx.savedPath = String(text[r.upperBound...]) }
         } else if lower.contains("authentication successful") { ctx.sawSuccess = true }
         else if stream == .stderr, Self.isLocalForwardFailure(lower) { ctx.localBindFailure = true }
-        else if lower.contains("address already in use") || lower.range(of: #"\bport\b"#, options: .regularExpression) != nil { ctx.peerBusy = true }
+        else if lower.contains("already in use") { ctx.peerBusy = true }
         lock.unlock()
     }
 
@@ -157,9 +157,9 @@ public final class RemoteLoginSession: @unchecked Sendable {
         let c = ctx
         lock.unlock()
         if status == 0, c.sawSuccess {
-            end(.succeeded(label: Self.label(c.savedPath, provider)), ifLaunch: gen, afterStart: nil)
+            end(.succeeded(label: Self.label(c.savedPath, provider)), ifLaunch: gen)
         } else if status == 0 {
-            end(.failed("The login on \(peer.name) ended without saving an account."), ifLaunch: gen, afterStart: nil)
+            end(.failed("The login on \(peer.name) ended without saving an account."), ifLaunch: gen)
         } else if c.localBindFailure, status == 255, c.forwarding, !c.retried {
             lock.lock()
             guard gen == generation else { lock.unlock(); return }
@@ -169,9 +169,9 @@ public final class RemoteLoginSession: @unchecked Sendable {
             lock.unlock()
             launch(forward: false)
         } else if c.peerBusy {
-            end(.failed("A login is already running on \(peer.name); try again in a few minutes."), ifLaunch: gen, afterStart: nil)
+            end(.failed("A login is already running on \(peer.name); try again in a few minutes."), ifLaunch: gen)
         } else {
-            end(.failed("The login on \(peer.name) did not finish (ssh exit \(status))."), ifLaunch: gen, afterStart: nil)
+            end(.failed("The login on \(peer.name) did not finish (ssh exit \(status))."), ifLaunch: gen)
         }
     }
 

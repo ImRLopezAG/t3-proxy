@@ -33,6 +33,8 @@ public enum FrontDoorAgent {
 
     public static func configURL(in dir: URL = HealthSnapshot.defaultDirectory) -> URL { dir.appendingPathComponent("front-door.json") }
     public static func statusURL(in dir: URL = HealthSnapshot.defaultDirectory) -> URL { dir.appendingPathComponent("front-door-status.json") }
+    /// SHA-256 digests of peer keys the peer rejected, so an agent restart never resends one.
+    public static func rejectedKeysURL(in dir: URL = HealthSnapshot.defaultDirectory) -> URL { dir.appendingPathComponent("front-door-rejected-keys") }
     public static func plistURL(in launchAgents: URL = defaultLaunchAgentsDirectory) -> URL { launchAgents.appendingPathComponent("\(label).plist") }
     public static func keyAccount(_ peerID: UUID) -> String { "peer-access:\(peerID.uuidString)" }
 
@@ -51,13 +53,11 @@ public enum FrontDoorAgent {
 
     private static func write<T: Encodable>(_ value: T, to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; e.outputFormatting = [.sortedKeys]
-        try ConnectorFiles.write(try e.encode(value), to: url)
+        try ConnectorFiles.write(try HealthSnapshot.coder.encoder.encode(value), to: url)
     }
     private static func read<T: Decodable>(_ url: URL) -> T? {
         guard let data = FileManager.default.contents(atPath: url.path) else { return nil }
-        let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601
-        return try? d.decode(T.self, from: data)
+        return try? HealthSnapshot.coder.decoder.decode(T.self, from: data)
     }
 
     public static func plist(executable: String) throws -> Data {

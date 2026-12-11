@@ -160,4 +160,47 @@ import T3ProxyCore
         #expect(FallbackRow.off.title == "Off" && FallbackRow.connecting.title == "Connecting" && FallbackRow.reachable.title == "Reachable"
                 && FallbackRow.unreachable.title == "Unreachable (retrying)" && FallbackRow.keyRejected.title == "Peer key rejected")
     }
+
+    @Test func hubPortChangeRewritesTheAgentConfigWhenAlreadyInstalled() throws {
+        let launchctl = Box<[[String]]>([])
+        let (model, _, dir) = make(FakeRunner { _ in .init(status: 0) }, launchctl: launchctl)
+        model.ensureAgentInstalled(hubPort: 8317)
+        #expect(FrontDoorAgent.readConfig(in: dir)?.hubPort == 8317)
+        let installs = launchctl.value.count
+        model.ensureAgentInstalled(hubPort: 8400)
+        #expect(FrontDoorAgent.readConfig(in: dir)?.hubPort == 8400)
+        #expect(launchctl.value.count == installs)
+    }
+
+    @Test func lendingOffRevokesAKeyFileWithDriftedModeAndKeepsAnUnreadableOne() async throws {
+        let hub = Box<[ClientKeyChange]>([])
+        let (model, _, dir) = make(FakeRunner { _ in .init(status: 0) }, hub: hub)
+        await model.setLending(true)
+        let url = PeerAccessKey.url(in: dir)
+        let key = try PeerAccessKey.read(directory: dir)
+        chmod(url.path, 0o644)
+        await model.setLending(false)
+        guard case .removeKey(let removed) = hub.value.last else { Issue.record("no remove"); return }
+        #expect(removed == key && !model.lending && model.lendingError == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+
+        await model.setLending(true)
+        let changes = hub.value.count
+        chmod(url.path, 0o000)
+        defer { chmod(url.path, 0o600) }
+        await model.setLending(false)
+        #expect(hub.value.count == changes)
+        #expect(model.lending && model.lendingError != nil)
+        #expect(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @Test func removingTheReportedPeerClearsItsHealthAlerts() async {
+        let report = #"{"v":1,"generatedAt":"2026-12-10T00:00:00Z","logins":[]}"#
+        let (model, _, _) = make(FakeRunner { cmd in cmd.hasSuffix("peer-report") ? .init(status: 0, stdout: Data(report.utf8)) : .init(status: 0) })
+        let peer = addStudio(model); model.stopHealthPolling()
+        await model.refreshHealth()
+        #expect(model.health.alertPeer != nil)
+        model.removePeer(peer.id)
+        #expect(model.health.alertPeer == nil && model.health.result == nil)
+    }
 }

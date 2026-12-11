@@ -201,3 +201,43 @@ private struct Rig {
         await #expect(throws: FrontDoorError.nonLoopbackBind) { try await door.start() }
     }
 }
+
+extension FrontDoorTests {
+    @Test func ordinaryLocalRateLimitAndOverloadAreNeverReplayed() async throws {
+        let rateLimit = #"{"type":"error","error":{"type":"rate_limit_error","message":"Number of request tokens has exceeded your per-minute rate limit"}}"#
+        let overloaded = #"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#
+        for local in [response(429, rateLimit), response(503, overloaded)] {
+            let path = socketPath(), peer = StubServer(parts: [(response(200, "{}"), 0)]); try await peer.unix(path)
+            let rig = try await Rig.make(hub: StubServer(parts: [(local, 0)])) { FrontDoorPeer(socketPath: path, key: peerKey) }
+            defer { rig.door.stop(); rig.hub.stop(); peer.stop() }
+            #expect(await exchange(rig.port, post()).data == Data(local.utf8))
+            #expect(peer.connections == 0 && rig.events.all == [.servedLocal])
+        }
+    }
+
+    @Test func concurrentReplaysNeverSendAKeyAnotherReplayGotRejected() async throws {
+        let path = socketPath(), peer = StubServer(parts: [(response(401, #"{"error":"bad key"}"#), 300)]); try await peer.unix(path)
+        let rig = try await Rig.make(hub: StubServer(parts: [(local503, 0)])) { FrontDoorPeer(socketPath: path, key: peerKey) }
+        defer { rig.door.stop(); rig.hub.stop(); peer.stop() }
+        async let a = exchange(rig.port, post()), b = exchange(rig.port, post()), c = exchange(rig.port, post())
+        let all = await [a, b, c]
+        #expect(all.allSatisfy { $0.data == Data(local503.utf8) })
+        #expect(peer.requests.count == 1)
+    }
+}
+
+@Suite struct PersistentAuthGateTests {
+    @Test func rejectedDigestsSurviveARestartInAnOwnerOnlyFile() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("t3-gate-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("rejected-peer-keys")
+        AuthGate(persistingTo: url).reject("pk-FAKE-rejected")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        #expect(!text.contains("pk-FAKE-rejected"))
+        let mode = try #require(FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int)
+        #expect(mode == 0o600)
+        let restarted = AuthGate(persistingTo: url)
+        #expect(!restarted.permits("pk-FAKE-rejected"))
+        #expect(restarted.permits("pk-FAKE-other"))
+    }
+}

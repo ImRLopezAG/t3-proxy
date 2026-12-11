@@ -136,7 +136,7 @@ struct AddAccountPane: View {
         VStack(alignment: .leading, spacing: 12) {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 166), spacing: 12, alignment: .top)], alignment: .leading, spacing: 12) {
                 ForEach(RemoteLoginProvider.allCases, id: \.self) { p in
-                    let oauth: OAuthProvider = p == .claude ? .claude : .codex
+                    let oauth = p.oauth
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(alignment: .top, spacing: 9) {
                             ProviderMark(provider: p == .claude ? .claude : .codex, size: 22, name: oauth.markName)

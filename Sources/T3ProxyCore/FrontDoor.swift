@@ -116,10 +116,15 @@ public final class FrontDoor: @unchecked Sendable {
         guard let conn = await Conn.open(.unix(path: peer.socketPath), timeout: .seconds(2)) else { events(.peerUnreachable); return false }
         defer { conn.close() }
         let reader = Reader(conn)
-        guard await conn.send(head.rewritten(key: peer.key) + body), let respHead = await reader.head(limit: Self.headLimit) else {
-            events(.peerUnreachable); return false
-        }
-        if [401, 403].contains(Self.status(respHead)) { gate.reject(peer.key); events(.peerKeyRejected); return false }
+        // Rechecked after the socket opens; only one send per key awaits its answer at a time.
+        guard await gate.admit(peer.key) else { events(.peerUnreachable); return false }
+        let sent = await conn.send(head.rewritten(key: peer.key) + body)
+        let respHead = sent ? await reader.head(limit: Self.headLimit) : nil
+        let rejected = respHead.map { [401, 403].contains(Self.status($0)) } ?? false
+        if rejected { gate.reject(peer.key) }
+        gate.release(peer.key)
+        guard let respHead else { events(.peerUnreachable); return false }
+        if rejected { events(.peerKeyRejected); return false }
         events(.fellBack(path: head.route))
         guard await client.send(respHead + reader.drain()) else { return true }
         await Self.pump(conn, client)

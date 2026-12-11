@@ -131,6 +131,8 @@ public enum FallbackRow: Equatable, Sendable {
         if wasFallback { try? writeConfig() }
         reload()
         if peers.isEmpty { stopHealthPolling() }
+        // A removed peer's last report must not keep its login alerts firing.
+        if peers.isEmpty || health.result?.peerID == id { health = PeerHealthTracker() }
     }
 
     public static func message(for result: PeerConnectionResult) -> String {
@@ -180,9 +182,17 @@ public enum FallbackRow: Equatable, Sendable {
 
     /// Installs the agent unless its plist is already present. Called by proxy client setup and when borrowing is turned off.
     public func ensureAgentInstalled(hubPort: Int = HubPort.current()) {
-        guard !FileManager.default.fileExists(atPath: FrontDoorAgent.plistURL(in: launchAgents).path) else { return }
-        installAgent(hubPort: hubPort)
+        guard agentInstalled else { installAgent(hubPort: hubPort); return }
+        hubPortChanged(hubPort)
     }
+
+    /// Writes a changed hub port to an installed agent's config; the agent then restarts on the new port.
+    public func hubPortChanged(_ hubPort: Int) {
+        guard agentInstalled, FrontDoorAgent.readConfig(in: supportDir)?.hubPort != hubPort else { return }
+        try? writeConfig(hubPort: hubPort)
+    }
+
+    private var agentInstalled: Bool { FileManager.default.fileExists(atPath: FrontDoorAgent.plistURL(in: launchAgents).path) }
 
     /// Writes the config first so the agent starts with it, then installs the LaunchAgent.
     @discardableResult public func installAgent(hubPort: Int = HubPort.current()) -> Bool {
@@ -213,7 +223,7 @@ public enum FallbackRow: Equatable, Sendable {
         catch { self.error = "The front door settings could not be saved."; return false }
     }
 
-    public func refreshStatus() { status = FrontDoorAgent.readStatus(in: supportDir) }
+    public func refreshStatus() { let next = FrontDoorAgent.readStatus(in: supportDir); if next != status { status = next } }
 
     public func fallbackRow(for peer: Peer) -> FallbackRow { FallbackRow(peer: peer, status: status) }
 
@@ -235,7 +245,9 @@ public enum FallbackRow: Equatable, Sendable {
             }
         } else {
             do {
-                if let key = try? PeerAccessKey.read(directory: supportDir) { try await changeHubKey(.removeKey(key)) }
+                // The file goes only after the hub dropped the key; an unreadable file stays, and lending stays on.
+                let key = try PeerAccessKey.readForRevocation(directory: supportDir)
+                try await changeHubKey(.removeKey(key))
                 try PeerAccessKey.remove(directory: supportDir)
             } catch { lendingError = Self.lendingMessage(error) }
         }
@@ -248,6 +260,7 @@ public enum FallbackRow: Equatable, Sendable {
         case ProxyError.unreachable: "The proxy isn't reachable."
         case ConfigError.stale: "The hub config changed meanwhile. Try again."
         case PeerAccessKeyError.storage: "The peer access key file could not be written."
+        case PeerAccessKeyError.missing, PeerAccessKeyError.insecure: "The peer access key file could not be read, so the key was not revoked."
         default: "The hub's client keys could not be changed."
         }
     }

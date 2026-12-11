@@ -84,7 +84,7 @@ final class FrontDoorHost: @unchecked Sendable {
         var config = FrontDoorAgent.readConfig(in: dir) ?? FrontDoorConfig()
         var stamp = modified()
         guard let socket = try? FrontDoorAgent.socketPath(in: dir) else { exit(1) }
-        let tunnel = PeerTunnel(socketPath: socket, onChange: { [weak self] in self?.writeStatus() })
+        let tunnel = PeerTunnel(socketPath: socket, gate: AuthGate(persistingTo: FrontDoorAgent.rejectedKeysURL(in: dir)), onChange: { [weak self] in self?.writeStatus() })
         lock.withLock { self.tunnel = tunnel }
         let door = FrontDoor(hubPort: UInt16(clamping: config.hubPort), gate: tunnel.gate, peerTarget: { tunnel.peerTarget() }, events: { [weak self] event in
             guard let self else { return }

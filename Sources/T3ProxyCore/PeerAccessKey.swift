@@ -34,6 +34,18 @@ public enum PeerAccessKey {
         return key
     }
 
+    /// For revoking only: still refuses a symlink, but reads a regular file whatever its mode,
+    /// so a drifted mode cannot leave the key accepted by the hub after lending is turned off.
+    public static func readForRevocation(directory: URL = HealthSnapshot.defaultDirectory) throws -> String {
+        let path = url(in: directory).path
+        var st = stat()
+        guard lstat(path, &st) == 0 else { throw PeerAccessKeyError.missing }
+        guard st.st_mode & S_IFMT == S_IFREG else { throw PeerAccessKeyError.insecure }
+        guard let data = FileManager.default.contents(atPath: path),
+              let key = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { throw PeerAccessKeyError.missing }
+        return key
+    }
+
     public static func remove(directory: URL = HealthSnapshot.defaultDirectory) throws {
         let u = url(in: directory)
         var st = stat()
@@ -90,8 +102,7 @@ public enum PeerCommand {
             return (0, json(["v": 1, "version": v] as [String: AnyHashable]))
         case "peer-report":
             guard let salt = salt(stdin) else { return (2, Data()) }
-            let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; e.outputFormatting = [.sortedKeys]
-            guard let data = try? e.encode(report(salt: salt, authDir: authDir, supportDir: supportDir, now: now)) else { return (1, Data()) }
+            guard let data = try? HealthSnapshot.coder.encoder.encode(report(salt: salt, authDir: authDir, supportDir: supportDir, now: now)) else { return (1, Data()) }
             return (0, data + Data([10]))
         case "peer-key":
             do { return (0, Data((try PeerAccessKey.read(directory: supportDir) + "\n").utf8)) }

@@ -34,7 +34,8 @@ public final class PeerTunnel: @unchecked Sendable {
     }
 
     public var state: PeerTunnelState { lock.withLock { stateLocked() } }
-    public var keyGated: Bool { lock.withLock { key.map { !gate.permits($0) } ?? false } }
+    public var keyGated: Bool { lock.withLock { keyGatedLocked() } }
+    private func keyGatedLocked() -> Bool { key.map { !gate.permits($0) } ?? false }
 
     /// Where the front door may replay: only while reachable and the key is not gated.
     public func peerTarget() -> FrontDoorPeer? {
@@ -77,12 +78,17 @@ public final class PeerTunnel: @unchecked Sendable {
             return (key, generation)
         }
         if let (key, gen) = due {
-            let status = await probe(socketPath, key)
+            var status: Int?
+            if await gate.admit(key) {
+                status = await probe(socketPath, key)
+                if status == 401 || status == 403 { gate.reject(key) }
+                gate.release(key)
+            }
             lock.withLock {
                 probing = false
                 guard gen == generation, key == self.key else { return }
                 if status == 200 { lastSuccess = now(); backoff = Self.minBackoff }
-                else if status == 401 || status == 403 { gate.reject(key); lastSuccess = nil }
+                else if status == 401 || status == 403 { lastSuccess = nil }
             }
         }
         publishIfChanged()
@@ -129,7 +135,7 @@ public final class PeerTunnel: @unchecked Sendable {
 
     private func publishIfChanged() {
         let changed: Bool = lock.withLock {
-            let current = (stateLocked(), key.map { !gate.permits($0) } ?? false)
+            let current = (stateLocked(), keyGatedLocked())
             defer { published = current }
             return published.map { $0 != current } ?? true
         }

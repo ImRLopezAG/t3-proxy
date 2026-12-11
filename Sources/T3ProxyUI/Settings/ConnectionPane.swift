@@ -105,6 +105,7 @@ struct ConnectionPane: View {
         }
         portError = nil
         HubPort.save(p)
+        PeersModel.shared.hubPortChanged(p)
         portDraft = String(p)
         Task { await monitor.setEndpoint(.configured()) }
     }
