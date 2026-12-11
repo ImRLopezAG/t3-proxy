@@ -1,0 +1,112 @@
+import Foundation
+import Darwin
+import Testing
+@testable import T3ProxyCore
+
+@Suite struct ManagedLauncherTests {
+    let exec = "exec '/Applications/T3 Proxy.app/Contents/MacOS/T3Connectors' launch codex '/Users/x/.codex-proxy' '/usr/bin/codex' 8317 \"$@\""
+    let claudeExec = "exec '/Applications/T3 Proxy.app/Contents/MacOS/T3Connectors' launch claude '/Users/x/.claude-proxy' '/usr/bin/claude' 8317 \"$@\""
+
+    func data(_ text: String) -> Data { Data(text.utf8) }
+
+    // MARK: Rendering
+
+    @Test func rendersTodaysScriptWithoutAKey() {
+        #expect(ManagedLauncher.render(kind: "codex", execLine: exec, key: nil) == "#!/bin/sh\n\(exec)\n")
+        #expect(ManagedLauncher.render(kind: "claude", execLine: claudeExec, key: nil) == "#!/bin/sh\n\(claudeExec)\n")
+    }
+
+    @Test func rendersTheExportForEachKind() {
+        #expect(ManagedLauncher.render(kind: "codex", execLine: exec, key: "sk-abc") == "#!/bin/sh\nexport CLIPROXY_API_KEY='sk-abc'\n\(exec)\n")
+        #expect(ManagedLauncher.render(kind: "claude", execLine: claudeExec, key: "sk-abc") == "#!/bin/sh\nexport ANTHROPIC_AUTH_TOKEN='sk-abc'\n\(claudeExec)\n")
+    }
+
+    /// The rendered export line, run by /bin/sh, assigns exactly the key. Only pass/fail leaves the shell.
+    @Test(arguments: ["sk-plain", "it's", "a'b'c", "''", "$HOME", "`id`", "\"q\"", "with space", "x;y", "back\\slash", "ünï", "*?[]"])
+    func exportRoundTripsThroughTheShell(key: String) throws {
+        let script = ManagedLauncher.render(kind: "codex", execLine: "exec true", key: key)
+        let line = try #require(script.components(separatedBy: "\n").first { $0.hasPrefix("export ") })
+        let probe = Process()
+        probe.executableURL = URL(fileURLWithPath: "/bin/sh")
+        probe.arguments = ["-c", line + "\n[ \"$CLIPROXY_API_KEY\" = \"$EXPECTED\" ] && echo pass || echo fail"]
+        probe.environment = ["EXPECTED": key]
+        let out = Pipe(); probe.standardOutput = out
+        try probe.run(); probe.waitUntilExit()
+        #expect(String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self) == "pass\n")
+        #expect(ManagedLauncher.parse(data(ManagedLauncher.render(kind: "codex", execLine: exec, key: key)), kind: "codex")?.exportedKey == key)
+    }
+
+    @Test func onlyKeysTheLauncherCanCarryAreEmbeddable() {
+        #expect(ManagedLauncher.isEmbeddable("sk-abc"))
+        for bad in ["", "a\nb", "a\rb", "a\r\nb", "a\u{0}b", String(repeating: "k", count: 3000)] {
+            #expect(!ManagedLauncher.isEmbeddable(bad))
+        }
+    }
+
+    // MARK: Recognition
+
+    @Test func recognizesOldNewAndHandEditedLaunchers() {
+        let old = ManagedLauncher.parse(data("#!/bin/sh\n\(exec)\n"), kind: "codex")
+        #expect(old?.execLine == exec && old?.exportedKey == nil)
+        let new = ManagedLauncher.parse(data(ManagedLauncher.render(kind: "codex", execLine: exec, key: "sk-1")), kind: "codex")
+        #expect(new?.exportedKey == "sk-1")
+        let bare = ManagedLauncher.parse(data("#!/bin/sh\nexport CLIPROXY_API_KEY=x\n\(exec)\n"), kind: "codex")
+        #expect(bare?.exportedKey == "x" && bare?.execLine == exec)
+        let double = ManagedLauncher.parse(data("#!/bin/sh\nexport ANTHROPIC_AUTH_TOKEN=\"x\"\n\(claudeExec)\n"), kind: "claude")
+        #expect(double?.exportedKey == "x")
+    }
+
+    @Test(arguments: [
+        // wrong kind, wrong variable, two exports, extra command, no shebang
+        "#!/bin/sh\nEXEC_CLAUDE\n",
+        "#!/bin/sh\nexport ANTHROPIC_AUTH_TOKEN=x\nEXEC\n",
+        "#!/bin/sh\nexport CLIPROXY_API_KEY=x\nexport CLIPROXY_API_KEY=y\nEXEC\n",
+        "#!/bin/sh\necho hi\nEXEC\n",
+        "EXEC\n",
+        // commands hiding in the export line
+        "#!/bin/sh\nexport CLIPROXY_API_KEY=\"$(cat f)\"\nEXEC\n",
+        "#!/bin/sh\nexport CLIPROXY_API_KEY=x; echo hi\nEXEC\n",
+        "#!/bin/sh\nexport CLIPROXY_API_KEY=x && curl y\nEXEC\n",
+        "#!/bin/sh\nexport CLIPROXY_API_KEY=`id`\nEXEC\n",
+        "#!/bin/sh\nexport CLIPROXY_API_KEY='a' 'b'\nEXEC\n",
+        "#!/bin/sh\nexport CLIPROXY_API_KEY='unterminated\nEXEC\n",
+        "#!/bin/sh\nexport CLIPROXY_API_KEY=\"a\\\"b\"\nEXEC\n",
+    ])
+    func rejectsAnythingElse(template: String) {
+        let text = template.replacingOccurrences(of: "EXEC_CLAUDE", with: claudeExec).replacingOccurrences(of: "EXEC", with: exec)
+        #expect(ManagedLauncher.parse(data(text), kind: "codex") == nil)
+    }
+
+    @Test func rejectsOversizedFiles() {
+        let padded = "#!/bin/sh\nexport CLIPROXY_API_KEY='\(String(repeating: "k", count: 4096))'\n\(exec)\n"
+        #expect(ManagedLauncher.parse(data(padded), kind: "codex") == nil)
+    }
+
+    // MARK: Key state
+
+    @Test func keyStateSeparatesMissingFromUnreadable() {
+        #expect(HubInferenceKey.state(read: { nil }) == .absent)
+        #expect(HubInferenceKey.state(read: { .init(accessToken: "sk-1") }) == .present("sk-1"))
+        #expect(HubInferenceKey.state(read: { .init(accessToken: "") }) == .unreadable)
+        #expect(HubInferenceKey.state(read: { .init(accessToken: "a\nb") }) == .unreadable)
+        #expect(HubInferenceKey.state(read: { throw ServiceConnectionError.authentication }) == .unreadable)
+    }
+
+    // MARK: Private writes
+
+    /// The written mode is exact, not narrowed by the umask. (The umask is process-wide, so the test does not change it:
+    /// it asks for a group-write bit the default 022 umask would strip.)
+    @Test func privateWriteSetsTheExactMode() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("t3write-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let target = dir.appendingPathComponent("launcher")
+        let current = umask(0); umask(current)
+        try #require(current & 0o020 != 0, "needs a umask that strips group write")
+        try ConnectorFiles.write(Data("#!/bin/sh\n".utf8), to: target, mode: 0o720)
+        let mode = try #require(FileManager.default.attributesOfItem(atPath: target.path)[.posixPermissions] as? Int)
+        #expect(mode == 0o720)
+        // No temp file is left behind.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["launcher"])
+    }
+}

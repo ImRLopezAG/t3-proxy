@@ -40,6 +40,17 @@ public enum HubInferenceKey {
 
     public static var exists: Bool { load() != nil }
 
+    /// The saved key for the launchers. Only a confirmed "no item" is `absent`; a failed read, an empty value or a
+    /// value a launcher can't carry is `unreadable`, so callers leave the launchers as they are.
+    public static func state() -> HubKeyState { state(read: { try store().load() }) }
+
+    static func state(read: () throws -> ConnectorCredential?) -> HubKeyState {
+        do {
+            guard let token = try read()?.accessToken else { return .absent }
+            return ManagedLauncher.isEmbeddable(token) ? .present(token) : .unreadable
+        } catch { return .unreadable }
+    }
+
     /// Generates a key, keeps it in the Keychain, then adds it to the hub's client keys.
     /// The Keychain is written first so a key the hub might have accepted is never lost; on a definite
     /// hub failure the previous Keychain value is put back. An older key stays in the hub's list.
