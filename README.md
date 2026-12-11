@@ -201,6 +201,10 @@ takes over the T3 Code limits endpoint and usage recording. **Restore** undoes i
 - Hub status text is shown only as a fixed category, because it can quote upstream errors.
 - The T3 Code limits endpoint listens on 127.0.0.1 only and refuses browser origins. It answers a wrong key itself,
   so the hub never sees one.
+- Peers (your other Macs) are reached only over SSH, to Tailscale addresses you add. Both hubs stay on 127.0.0.1.
+  OAuth tokens never leave their Mac. Copied logins are detected by comparing salted fingerprints, with a fresh salt
+  for every check. The peer fallback key is a separate client key that you can revoke from the lending Mac. A key the
+  peer rejects is not sent again. See [docs/MULTI-MAC.md](docs/MULTI-MAC.md).
 
 ## Build from source
 
