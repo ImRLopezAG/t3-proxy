@@ -251,6 +251,8 @@ enum ProviderSetupError: Error, LocalizedError {
     let port = HubPort.current(), connections = try ServiceConnectionStore().load()
     committing()
     let result = try await mutate { try ConnectorSetup(helper: helper, codex: codex, claude: claude, hubPort: port, connections: connections).install() }
+    // Launched clients route through the front door; with no fallback peer it is a plain pass-through to the hub.
+    PeersModel.shared.ensureAgentInstalled(hubPort: port)
     try Task.checkCancellation()
     var message = result.changed.isEmpty ? "Codex Proxy and Claude Proxy are already set up."
         : "Created Codex Proxy and Claude Proxy (\(result.changed.count) files and links). Restart T3 Code to see them."

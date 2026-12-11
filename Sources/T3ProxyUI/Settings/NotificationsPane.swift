@@ -57,6 +57,13 @@ struct NotificationsPane: View {
             }
 
             Section {
+                ForEach(AlertKind.peerKinds) { k in toggle(k) }
+            } header: { Text("Peers") } footer: {
+                Text("Shown when a login on a peer Mac needs attention, or when this Mac and a peer hold the same copied login. Repeated once a day while it lasts.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+
+            Section {
                 ForEach(AlertKind.t3CodeKinds) { k in toggle(k) }
             } header: { Text("T3 Code threads") } footer: {
                 Text("Shown once each time a thread changes to that state, with the thread title and project only. States that already held when T3 Proxy started aren't announced. Clicking one opens the thread in T3 Code.")

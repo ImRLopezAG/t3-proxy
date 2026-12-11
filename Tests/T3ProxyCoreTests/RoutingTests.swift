@@ -206,6 +206,20 @@ final class RoutingStub: URLProtocol, @unchecked Sendable {
         #expect(try body(RoutingStub.requests.last!) == ["access": ["api-keys": ["sk-second-client-secret-2222"]]] as NSDictionary)
         #expect(RoutingStub.requests.filter { $0.httpMethod == "PATCH" }.allSatisfy { $0.url?.path == "/v8/management/config" })
     }
+    @Test func removeKeyByValueRechecksRevisionAndIsIdempotent() async throws {
+        let text = config
+        let m = monitor { r in (200, r.httpMethod == "GET" ? text : "{}") }
+        let result = try await m.management { try await $0.routingConfig(key: $1) }
+        await #expect(throws: ConfigError.stale) {
+            try await m.management { try await $0.changeClientKey(.removeKey("sk-second-client-secret-2222"), revision: "stale", key: $1) }
+        }
+        #expect(!RoutingStub.requests.contains { $0.httpMethod == "PATCH" })
+        try await m.management { try await $0.changeClientKey(.removeKey("sk-second-client-secret-2222"), revision: result.revision, key: $1) }
+        #expect(try body(RoutingStub.requests.last!) == ["access": ["api-keys": ["sk-first-client-secret-1111"]]] as NSDictionary)
+        RoutingStub.requests = []
+        try await m.management { try await $0.changeClientKey(.removeKey("sk-absent-client-key-9999"), revision: result.revision, key: $1) }
+        #expect(!RoutingStub.requests.contains { $0.httpMethod == "PATCH" })
+    }
     @Test func staleRevisionAndStaleReferencesRefuseWrites() async throws {
         let text = config
         let m = monitor { _ in (200, text) }

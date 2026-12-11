@@ -18,6 +18,9 @@ struct AddAccountPane: View {
     @State private var choosingFile = false
     @State private var pendingImport: ImportFile?
     @State private var location = ""
+    @ObservedObject private var peers = PeersModel.shared
+    /// nil signs in on this Mac; a peer id runs the provider's login on that peer.
+    @State private var target: UUID?
 
     enum Phase: Equatable {
         case idle, choosing, confirming, starting, cancelling
@@ -55,7 +58,16 @@ struct AddAccountPane: View {
                     Label(monitor.hasKey ? "Management key rejected. Check Settings → CLIProxyAPI → Connection." : "Set a management key in Settings → CLIProxyAPI → Connection first.", systemImage: "key.slash")
                         .foregroundStyle(.secondary)
                 }
-                if let target = store.reauthentication, let provider = target.credential.reauthenticationProvider {
+                if store.reauthentication == nil && !peers.peers.isEmpty {
+                    Picker("Sign in on", selection: $target) {
+                        Text("This Mac").tag(UUID?.none)
+                        ForEach(peers.peers) { Text($0.name).tag(UUID?.some($0.id)) }
+                    }
+                    .pickerStyle(.segmented).fixedSize()
+                }
+                if store.reauthentication == nil, let id = target, let peer = peers.peers.first(where: { $0.id == id }) {
+                    peerCards(peer)
+                } else if let target = store.reauthentication, let provider = target.credential.reauthenticationProvider {
                     card(provider)
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 166), spacing: 12, alignment: .top)], alignment: .leading, spacing: 12) {
@@ -117,6 +129,32 @@ struct AddAccountPane: View {
         .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
         .padding(14)
         .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 12))
+    }
+
+    /// Claude and Codex logins run on the peer over SSH; the new credential is written there.
+    private func peerCards(_ peer: Peer) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 166), spacing: 12, alignment: .top)], alignment: .leading, spacing: 12) {
+                ForEach(RemoteLoginProvider.allCases, id: \.self) { p in
+                    let oauth: OAuthProvider = p == .claude ? .claude : .codex
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .top, spacing: 9) {
+                            ProviderMark(provider: p == .claude ? .claude : .codex, size: 22, name: oauth.markName)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(p.title).font(.headline)
+                                Text("Adds the account on \(peer.name)").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Button("Sign in on \(peer.name)") { peers.startRemoteLogin(peer, provider: p) }
+                            .disabled(peers.remoteLoginPeer != nil && !peers.remoteLogin.isTerminal)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
+                    .padding(14)
+                    .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 12))
+                }
+            }
+            if peers.remoteLoginPeer == peer.id { RemoteLoginProgress(model: peers, peerName: peer.name) }
+        }
     }
 
     @ViewBuilder private func cardStatus(_ p: OAuthProvider) -> some View {

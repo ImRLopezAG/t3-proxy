@@ -33,7 +33,7 @@ import Testing
 
     @Test func legacyLinksChooseTheCorrectSettingsTab() {
         let router = SettingsRouter()
-        for pane in [SettingsPane.connection, .config, .logs, .system] {
+        for pane in [SettingsPane.connection, .config, .logs, .system, .peers] {
             router.pane = pane
             #expect(router.destination == .settings)
             #expect(router.tab == .hub)

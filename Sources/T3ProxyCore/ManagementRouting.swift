@@ -16,6 +16,8 @@ public struct RoutingConfig: Sendable, Equatable {
 public enum ClientKeyChange: Sendable {
     case add(String)
     case remove(reference: String)
+    /// Removes a key this app minted and still holds (the peer access key). Absent is not an error: nothing is written.
+    case removeKey(String)
 }
 
 /// Opaque, process-local HMAC references; existing secrets never leave this file's projections.
@@ -129,7 +131,10 @@ extension ManagementClient {
     /// plaintext. Both the entire config revision and the individual reference must still match.
     /// `willWrite` runs just before the PATCH: an error thrown before it means nothing was sent.
     public func changeClientKey(_ change: ClientKeyChange, revision: String, key: String, willWrite: @Sendable () -> Void = {}) async throws {
-        if case .add(let value) = change { try RoutingValidation.clientKey(value) }
+        switch change {
+        case .add(let value), .removeKey(let value): try RoutingValidation.clientKey(value)
+        case .remove: break
+        }
         let current = try RoutingDocument(await send("GET", "v8/management/config", nil, key: key))
         guard current.revision == revision else { throw ConfigError.stale }
         var list = current.keys
@@ -141,6 +146,9 @@ extension ManagementClient {
         case .remove(let ref):
             guard let i = list.indices.first(where: { ClientReferences.ref($0, list[$0]) == ref }), !list[i].isEmpty else { throw RoutingError.staleReference }
             list.remove(at: i)
+        case .removeKey(let value):
+            guard list.contains(value) else { return }
+            list.removeAll { $0 == value }
         }
         willWrite()
         try await send("PATCH", "v8/management/config", ["access": ["api-keys": list]], key: key)
