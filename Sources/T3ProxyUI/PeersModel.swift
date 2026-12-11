@@ -14,6 +14,7 @@ import T3ProxyCore
     private let launchctl: ProxyDeckCommandRunner
     private let ssh: any PeerSSHRunning
     private let saveKey: @Sendable (UUID, String) throws -> Void
+    private let localAuthDir: @Sendable () -> URL
 
     public init(store: PeerStore = PeerStore(), supportDir: URL = HealthSnapshot.defaultDirectory,
                 launchAgents: URL = FrontDoorAgent.defaultLaunchAgentsDirectory,
@@ -21,9 +22,10 @@ import T3ProxyCore
                 launchctl: @escaping ProxyDeckCommandRunner = ProxyDeckRetirement.run, ssh: any PeerSSHRunning = SystemPeerSSHRunner(),
                 saveKey: @escaping @Sendable (UUID, String) throws -> Void = { id, key in
                     try ConnectorCredentialStore(account: FrontDoorAgent.keyAccount(id)).save(ConnectorCredential(accessToken: key))
-                }) {
+                },
+                localAuthDir: @escaping @Sendable () -> URL = { AuthDirScanner.installedAuthDirectory() }) {
         self.store = store; self.supportDir = supportDir; self.launchAgents = launchAgents; self.executable = executable
-        self.launchctl = launchctl; self.ssh = ssh; self.saveKey = saveKey
+        self.launchctl = launchctl; self.ssh = ssh; self.saveKey = saveKey; self.localAuthDir = localAuthDir
     }
 
     /// Writes the config first so the agent starts with it, then installs the LaunchAgent.
@@ -56,4 +58,42 @@ import T3ProxyCore
     }
 
     public func refreshStatus() { status = FrontDoorAgent.readStatus(in: supportDir) }
+
+    // MARK: Peer health
+
+    public static let shared = PeersModel()
+    public static let healthEvery: TimeInterval = 30 * 60
+
+    /// The last peer report (kept, marked stale, when a later check fails) and when it was taken.
+    @Published public private(set) var health = PeerHealthTracker()
+    @Published public private(set) var checkingHealth = false
+    private var polling: Task<Void, Never>?
+
+    /// The peer whose logins are checked: the fallback peer, else the first one configured.
+    public var healthPeer: Peer? { store.fallbackPeer ?? store.load().first }
+
+    /// Checks now, then every 30 minutes while a peer is configured.
+    public func startHealthPolling() {
+        guard polling == nil else { return }
+        polling = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.healthPeer != nil else { break }
+                await self.refreshHealth()
+                try? await Task.sleep(for: .seconds(Self.healthEvery))
+            }
+            self?.polling = nil
+        }
+    }
+
+    public func stopHealthPolling() { polling?.cancel(); polling = nil }
+
+    /// On-demand check of the peer's logins and of duplicates with this Mac.
+    public func refreshHealth() async {
+        guard let peer = healthPeer, !checkingHealth else { return }
+        checkingHealth = true
+        defer { checkingHealth = false }
+        let dir = localAuthDir()
+        do { health.record(try await PeerReport.fetch(peer, localAuthDir: dir, runner: ssh), at: Date()) }
+        catch { health.record(error, peer: peer, at: Date()) }
+    }
 }

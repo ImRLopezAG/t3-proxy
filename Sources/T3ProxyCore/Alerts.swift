@@ -5,7 +5,9 @@ public enum AlertKind: String, Codable, Sendable, CaseIterable, Identifiable {
     case lowQuota, creditExpiring, accountHeld, hubOffline
     case threadNeedsYou, threadFinished, threadFailed, threadLimited
     case signInNeeded, refreshFailing, stuckDisabled, loginExpired
+    case duplicateLogin, peerLoginUnhealthy
     public var id: Self { self }
+    public static let peerKinds: [AlertKind] = [.duplicateLogin, .peerLoginUnhealthy]
     public static let proxyKinds: [AlertKind] = [.lowQuota, .creditExpiring, .accountHeld, .hubOffline]
     public static let healthKinds: [AlertKind] = [.signInNeeded, .loginExpired, .refreshFailing, .stuckDisabled]
     public static let t3CodeKinds: [AlertKind] = [.threadNeedsYou, .threadLimited, .threadFinished, .threadFailed]
@@ -25,6 +27,8 @@ public enum AlertKind: String, Codable, Sendable, CaseIterable, Identifiable {
         case .refreshFailing: "Login keeps failing to refresh"
         case .stuckDisabled: "Login disabled for a day or more"
         case .loginExpired: "Login expired"
+        case .duplicateLogin: "Same login on this Mac and a peer"
+        case .peerLoginUnhealthy: "Login on a peer needs attention"
         }
     }
 }
@@ -113,6 +117,24 @@ public struct AlertAccount: Sendable, Equatable {
     }
 }
 
+/// A login held by this Mac and a peer with the same refresh token. `key` is hashed; labels are masked.
+public struct AlertDuplicate: Sendable, Equatable {
+    public var key: String
+    public var provider: String
+    public var localLabel: String, peerLabel: String
+    public init(key: String, provider: String, localLabel: String, peerLabel: String) {
+        self.key = key; self.provider = provider; self.localLabel = localLabel; self.peerLabel = peerLabel
+    }
+}
+
+/// The peer's current report. Login keys are hashed with the peer's id.
+public struct AlertPeer: Sendable, Equatable {
+    public var name: String
+    public var logins: [AlertHealth]
+    public var duplicates: [AlertDuplicate]
+    public init(name: String, logins: [AlertHealth], duplicates: [AlertDuplicate]) { self.name = name; self.logins = logins; self.duplicates = duplicates }
+}
+
 public struct AlertSnapshot: Sendable, Equatable {
     public var reachability: Reachability
     /// Nil while the account list is unknown (no key, not loaded yet): account rules keep their state.
@@ -121,8 +143,10 @@ public struct AlertSnapshot: Sendable, Equatable {
     public var credits: [String: [Date]]
     /// Health of each local login; nil while unknown, which keeps health alert state as it is.
     public var health: [AlertHealth]?
-    public init(reachability: Reachability, accounts: [AlertAccount]?, credits: [String: [Date]] = [:], health: [AlertHealth]? = nil) {
-        self.reachability = reachability; self.accounts = accounts; self.credits = credits; self.health = health
+    /// The peer's current report; nil while there is none or it is stale, which keeps peer alert state as it is.
+    public var peer: AlertPeer?
+    public init(reachability: Reachability, accounts: [AlertAccount]?, credits: [String: [Date]] = [:], health: [AlertHealth]? = nil, peer: AlertPeer? = nil) {
+        self.reachability = reachability; self.accounts = accounts; self.credits = credits; self.health = health; self.peer = peer
     }
 }
 
@@ -264,7 +288,32 @@ public enum AlertRules {
                 state.lastFired[key] = now
                 out.append(healthAlert(h, kind: kind, id: key))
             }
-            state.lastFired = state.lastFired.filter { active.contains($0.key) }
+            state.lastFired = state.lastFired.filter { !$0.key.hasPrefix("health|") || active.contains($0.key) }
+        }
+
+        // Peer logins follow the same level-triggered, daily-repeat rule; keys clear once the condition does.
+        if let peer = s.peer {
+            var active = Set<String>()
+            func due(_ key: String, _ kind: AlertKind) -> Bool {
+                active.insert(key)
+                guard settings.isOn(kind) else { return false }
+                if let last = state.lastFired[key], now.timeIntervalSince(last) < AccountHealth.repeatInterval { return false }
+                state.lastFired[key] = now
+                return true
+            }
+            for h in peer.logins where h.state != .healthy {
+                let key = "peerhealth|\(h.state.rawValue)|\(h.key)"
+                if due(key, .peerLoginUnhealthy) { out.append(peerHealthAlert(h, peer: peer.name, id: key)) }
+            }
+            for d in peer.duplicates {
+                let key = "duplicate|\(d.key)"
+                guard due(key, .duplicateLogin) else { continue }
+                out.append(Alert(kind: .duplicateLogin, id: key,
+                                 title: LogRedactor.redact("\(d.provider.emailHidden) login is shared with \(peer.name)", secrets: []),
+                                 body: LogRedactor.redact("\(d.localLabel.emailHidden) on this Mac and \(d.peerLabel.emailHidden) on \(peer.name) hold the same login. "
+                                                          + "Whichever Mac refreshes it first signs the other out. Sign in separately on one of them.", secrets: [])))
+            }
+            state.lastFired = state.lastFired.filter { !($0.key.hasPrefix("peerhealth|") || $0.key.hasPrefix("duplicate|")) || active.contains($0.key) }
         }
 
         for (key, expiries) in s.credits {
@@ -304,6 +353,18 @@ public enum AlertRules {
         case .stuckDisabled: .stuckDisabled
         case .expired: .loginExpired
         }
+    }
+
+    static func peerHealthAlert(_ h: AlertHealth, peer: String, id: String) -> Alert {
+        let label = "\(h.provider.emailHidden) login \(h.label.emailHidden) on \(peer)"
+        let title: String = switch h.state {
+        case .refreshFailing: "\(label) keeps failing to refresh"
+        case .stuckDisabled: "\(label) has been disabled for a day"
+        case .expired: "\(label) has expired"
+        default: "Sign in again: \(label)"
+        }
+        return Alert(kind: .peerLoginUnhealthy, id: id, title: LogRedactor.redact(title, secrets: []),
+                     body: LogRedactor.redact("Sign in on \(peer) from Settings → Peers.", secrets: []))
     }
 
     static func healthAlert(_ h: AlertHealth, kind: AlertKind, id: String) -> Alert {

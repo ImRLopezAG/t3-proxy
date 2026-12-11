@@ -45,6 +45,7 @@ public final class Notifier: NSObject, ObservableObject, UNUserNotificationCente
     private var healthReadAt = Date.distantPast
     private var healthReading = false
     private var health: [AlertHealth]?
+    private var peer: AlertPeer?
 
     private init(monitor: Monitor, live: LiveQuotaModel) {
         self.monitor = monitor; self.live = live
@@ -69,6 +70,11 @@ public final class Notifier: NSObject, ObservableObject, UNUserNotificationCente
             .debounce(for: .seconds(2), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.evaluate() }
             .store(in: &bag)
+        let peers = PeersModel.shared
+        peers.$health.map(\.alertPeer).removeDuplicates()
+            .sink { [weak self] p in self?.peer = p; self?.evaluate() }
+            .store(in: &bag)
+        peers.startHealthPolling()
         let t3 = T3CodeModel.shared()
         t3.$snapshot.combineLatest(t3.$status)
             .sink { [weak self] snapshot, status in
@@ -106,7 +112,7 @@ public final class Notifier: NSObject, ObservableObject, UNUserNotificationCente
         }
         let snapshot = AlertSnapshot(reachability: monitor.reachability,
                                      accounts: known ? labeled : nil,
-                                     credits: credits, health: health)
+                                     credits: credits, health: health, peer: peer)
         let (alerts, next) = AlertRules.evaluate(state ?? AlertState(), snapshot, settings: settings, now: now)
         if next != state { state = next; save(next, Self.stateKey) }
         guard !alerts.isEmpty else { return }
