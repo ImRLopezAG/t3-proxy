@@ -82,6 +82,21 @@ import Testing
         #expect(ManagedLauncher.parse(data(padded), kind: "codex") == nil)
     }
 
+    // MARK: Launch
+
+    /// The Keychain must not be touched when the launcher already exported the key: after an update that read is
+    /// what blocks on a prompt.
+    @Test func launchReadsTheKeychainOnlyWithoutAnExportedKey() {
+        var reads = 0
+        let keychain = { () -> String? in reads += 1; return "sk-keychain" }
+        #expect(ManagedLauncher.clientKey(ambient: "sk-env", keychain: keychain) == "sk-env")
+        #expect(reads == 0)
+        #expect(ManagedLauncher.clientKey(ambient: "", keychain: keychain) == "sk-keychain")
+        #expect(ManagedLauncher.clientKey(ambient: nil, keychain: keychain) == "sk-keychain")
+        #expect(reads == 2)
+        #expect(ManagedLauncher.clientKey(ambient: nil, keychain: { "" }) == nil)
+    }
+
     // MARK: Key state
 
     @Test func keyStateSeparatesMissingFromUnreadable() {

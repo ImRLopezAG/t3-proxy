@@ -28,6 +28,13 @@ public enum ManagedLauncher {
 
     public static func keyVariable(kind: String) -> String { kind == "codex" ? "CLIPROXY_API_KEY" : "ANTHROPIC_AUTH_TOKEN" }
 
+    /// The key `T3Connectors launch` hands the client: a non-empty key already in its environment (the launcher's
+    /// export) wins, and only without one is the Keychain read.
+    public static func clientKey(ambient: String?, keychain: () -> String?) -> String? {
+        if let ambient, !ambient.isEmpty { return ambient }
+        return keychain().flatMap { $0.isEmpty ? nil : $0 }
+    }
+
     /// A key the launcher can carry on one line and still recognize afterwards.
     public static func isEmbeddable(_ key: String) -> Bool {
         !key.isEmpty && key.utf8.count <= maxKeyBytes
