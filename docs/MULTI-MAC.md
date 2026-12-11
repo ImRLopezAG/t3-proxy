@@ -30,7 +30,7 @@ If the browser doesn't return to the app, use **Browser didn't return?** and pas
 
 Every request still goes to this Mac's own hub first. It is retried on the peer only when the local hub answers that no local account can serve it: `auth_unavailable`, every account cooling down, or a sign-in the provider rejected. If the peer can't be reached, you get the local error immediately.
 
-This works for Claude Proxy and Codex Proxy clients started through T3 Proxy's launchers, including T3 Code's providers. They go through a small front door on `127.0.0.1:8319`, which runs as a LaunchAgent (`dev.t3proxy.front-door`). The front door keeps working when the app quits or updates. If it isn't running, the launchers go straight to the hub. Clients that call `127.0.0.1:8317` directly don't get fallback.
+This works for Claude Proxy and Codex Proxy clients started through T3 Proxy's launchers, including T3 Code's providers. The launchers carry the hub key themselves, so a headless peer keeps answering after an update without a Keychain prompt. After the first update to a version with this behavior, answer T3 Proxy's own Keychain prompt once on each Mac, or use **Replace Key**, so it can write the key in ([details](connectors.md#launchers-and-the-hub-key)). They go through a small front door on `127.0.0.1:8319`, which runs as a LaunchAgent (`dev.t3proxy.front-door`). The front door keeps working when the app quits or updates. If it isn't running, the launchers go straight to the hub. Clients that call `127.0.0.1:8317` directly don't get fallback.
 
 To stop lending, turn **Let peers fall back to this Mac** off. That removes the key from the hub and deletes the file. A borrowing Mac whose key is rejected stops sending it and shows **Peer key rejected**.
 
