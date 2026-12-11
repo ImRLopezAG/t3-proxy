@@ -212,6 +212,7 @@ struct AccountRow: View {
     let endpoint: String
     let connected: Bool
     @Environment(\.colorScheme) private var s
+    @ObservedObject private var health = AccountHealthStore.shared
 
     var body: some View {
         let t = Theme(s)
@@ -223,7 +224,9 @@ struct AccountRow: View {
                 ProviderMark(provider: a.provider, size: 15, name: a.providerName)
                 Text((a.nickname ?? a.name).emailHidden).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
                     .layoutPriority(1)
-                if a.held {
+                if !sample, let h = health.state(for: a.name), h != .healthy {
+                    AccountHealthBadge(state: h).font(.system(size: 9.5)).lineLimit(1)
+                } else if a.held {
                     Text(heldLine).font(.system(size: 9.5)).foregroundStyle(.orange).lineLimit(1)
                 }
                 Spacer(minLength: 0)

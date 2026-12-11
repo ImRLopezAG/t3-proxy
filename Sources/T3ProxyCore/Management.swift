@@ -46,6 +46,9 @@ public struct Credential: Sendable, Identifiable, Equatable {
     public var chatgptAccountID: String?
     var hubAuthID: String?
     var accountType: String?
+    /// The hub reported an error whose message says the login must be redone (invalid grant, invalid or
+    /// revoked refresh token). Decided at decode time; the raw message is not kept.
+    public var signInRequired = false
     /// Proxy Deck's opaque account key (plan cache lookups); nil without an auth index.
     public var accountKey: String? { authIndex.map(PlanCache.accountKey) }
 
@@ -187,6 +190,8 @@ extension Credential {
         chatgptAccountID = e.id_token?.chatgpt_account_id
         hubAuthID = e.id.flatMap { !$0.isEmpty && $0.utf8.count <= 1024 ? $0 : nil }
         accountType = e.account_type
+        signInRequired = status == .error && (message ?? "").range(of: #"invalid_grant|refresh token (is )?invalid|revoked"#,
+                                                                   options: [.regularExpression, .caseInsensitive]) != nil
     }
 }
 

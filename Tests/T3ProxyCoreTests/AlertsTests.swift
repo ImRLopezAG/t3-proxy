@@ -161,4 +161,53 @@ import Testing
         #expect(!stored.contains("example") && !stored.contains("@"))
         #expect(AlertAccount(Account(name: "x", provider: .codex, disabled: true), now: t0) == nil)
     }
+
+    func health(_ state: AccountHealthState, key: String = "0a1b2c3d4e5f6071", label: String = "claude-•••") -> AlertHealth {
+        AlertHealth(key: key, label: label, provider: "Claude", state: state)
+    }
+    func runHealth(_ st: AlertState, _ h: [AlertHealth]?, settings: AlertSettings = .init(), at: Date) -> ([Alert], AlertState) {
+        AlertRules.evaluate(st, AlertSnapshot(reachability: .live, accounts: nil, health: h), settings: settings, now: at)
+    }
+
+    @Test func brokenLoginNotifiesOnFirstRunThenDaily() {
+        let day: TimeInterval = 86400
+        // Already broken the very first time the rules run: it still fires once.
+        var (a, st) = runHealth(AlertState(), [health(.needsSignIn)], at: t0)
+        #expect(a.count == 1 && a[0].kind == .signInNeeded && a[0].title.contains("Sign in again"))
+        #expect(st.lastFired.values.first == t0)
+        (a, st) = runHealth(st, [health(.needsSignIn)], at: t0.addingTimeInterval(3600)); #expect(a.isEmpty)
+        (a, st) = runHealth(st, [health(.needsSignIn)], at: t0.addingTimeInterval(day)); #expect(a.count == 1)
+        // A second login breaking later fires once; repeats wait a day.
+        let other = health(.refreshFailing, key: "ffeeddccbbaa9988")
+        (a, st) = runHealth(st, [health(.needsSignIn), other], at: t0.addingTimeInterval(day + 60))
+        #expect(a.map(\.kind) == [.refreshFailing])
+        (a, st) = runHealth(st, [health(.needsSignIn), other], at: t0.addingTimeInterval(day + 7200)); #expect(a.isEmpty)
+        (a, st) = runHealth(st, [health(.needsSignIn), other], at: t0.addingTimeInterval(2 * day + 60)); #expect(a.count == 2)
+        // Unknown health keeps state; recovery clears the key so a new break fires at once.
+        (a, st) = runHealth(st, nil, at: t0.addingTimeInterval(2 * day + 120)); #expect(a.isEmpty && st.lastFired.count == 2)
+        (a, st) = runHealth(st, [health(.healthy), other], at: t0.addingTimeInterval(2 * day + 180))
+        #expect(a.isEmpty && st.lastFired.count == 1)
+        (a, _) = runHealth(st, [health(.needsSignIn), other], at: t0.addingTimeInterval(2 * day + 240)); #expect(a.count == 1)
+        // Every health kind maps to its own alert; a switched-off kind stays silent.
+        for (s, k) in [(AccountHealthState.stuckDisabled, AlertKind.stuckDisabled), (.expired, .loginExpired)] {
+            #expect(runHealth(AlertState(), [health(s)], at: t0).0.map(\.kind) == [k])
+            var off = AlertSettings(); off.set(k, on: false)
+            #expect(runHealth(AlertState(), [health(s)], settings: off, at: t0).0.isEmpty)
+        }
+    }
+
+    @Test func healthAlertsNeverShowAnEmail() {
+        let (a, st) = runHealth(AlertState(), [health(.needsSignIn, label: "dev@example.com")], at: t0)
+        #expect(a.count == 1 && !a[0].title.contains("@") && !a[0].body.contains("@") && !a[0].body.contains("example.com"))
+        #expect(!String(decoding: try! JSONEncoder().encode(st), as: UTF8.self).contains("example"))
+    }
+
+    @Test func olderSettingsAndStateDecodeWithHealthKindsOn() throws {
+        let settings = try JSONDecoder().decode(AlertSettings.self, from: Data(#"{"disabled":["lowQuota"],"threshold":10}"#.utf8))
+        for k in AlertKind.healthKinds { #expect(settings.isOn(k)) }
+        let state = try JSONDecoder().decode(AlertState.self, from: Data(#"{"fired":{},"accountsSeeded":true}"#.utf8))
+        #expect(state.lastFired.isEmpty && state.disabledSince.isEmpty && state.refreshFailures.isEmpty && state.logCursor == nil)
+        var full = state; full.lastFired = ["k": t0]; full.disabledSince = ["d": t0]; full.refreshFailures = ["r": [t0]]; full.logCursor = "c"
+        #expect(try JSONDecoder().decode(AlertState.self, from: JSONEncoder().encode(full)) == full)
+    }
 }
