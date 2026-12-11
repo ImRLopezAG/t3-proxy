@@ -137,8 +137,9 @@ final class ProxyClientSetupModel: ObservableObject {
     @Published private(set) var hasHubKey = false
     func refreshKeyState() {
         Task { @MainActor in
-            hasHubKey = await Task.detached { HubInferenceKey.exists }.value
+            // One Keychain read: the refresh also brings the launchers in line with the key.
             await ProxySetupStatus.shared.refresh()
+            hasHubKey = ProxySetupStatus.shared.hasHubKey ?? false
         }
     }
     /// Generates a client key, saves it in the Keychain and adds it to the hub. The key is never shown.
@@ -152,8 +153,8 @@ final class ProxyClientSetupModel: ObservableObject {
                 switch try await ProxySetupStatus.shared.exclusive({ try await monitor.provisionHubInferenceKey() }) {
                 case .created:
                     message = replacing
-                        ? "New hub key created and saved in the Keychain. The previous key stays in the hub's client keys until you remove it in Routing. Start fresh proxy sessions to use it."
-                        : "Hub key created and saved in the Keychain. Codex Proxy and Claude Proxy use it from their next session."
+                        ? "New hub key created and saved in the Keychain and T3 Proxy's launchers. Running sessions keep the previous key, which stays in the hub's client keys until you remove it in Routing. New sessions use the new key."
+                        : "Hub key created and saved in the Keychain and T3 Proxy's launchers. Codex Proxy and Claude Proxy use it from their next session."
                 case .uncertain:
                     message = "The hub didn't confirm the new key. It is saved in the Keychain; use Check Again to see whether the hub accepted it. Nothing was retried."
                 }
@@ -161,12 +162,16 @@ final class ProxyClientSetupModel: ObservableObject {
             refreshKeyState(); onChange?()
         }
     }
-    func saveHubKey(_ value: String) {
-        guard !busy else { return }; busy = true; message = nil
+    func saveHubKey(_ input: String) {
+        guard !busy else { return }
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The launchers carry the key on one line, so it must fit there. The value is never echoed.
+        guard ManagedLauncher.isEmbeddable(value) else { message = "That key can't be used: it must be one line of at most 1024 bytes."; return }
+        busy = true; message = nil
         operation = Task { @MainActor in
             defer { busy = false; committing = false }
             committing = true
-            do { try await mutate { try ConnectorCredentialStore(account: "hub-inference").save(.init(accessToken: value)) }; try Task.checkCancellation(); message = "Inference key saved in Keychain."; refreshKeyState(); onChange?() }
+            do { try await mutate { try ConnectorCredentialStore(account: "hub-inference").save(.init(accessToken: value)) }; try Task.checkCancellation(); message = "Inference key saved in the Keychain and T3 Proxy's launchers. New sessions use it."; refreshKeyState(); onChange?() }
             catch { if !Task.isCancelled { message = "The inference key could not be saved." } }
         }
     }
@@ -216,7 +221,7 @@ struct ProxyClientSetupSection: View {
             DisclosureGroup("Use an existing hub key") {
                 SecureField("Hub API key", text: $hubKey)
                 Button("Save Inference Key") { let value = hubKey; hubKey = ""; model.saveHubKey(value) }.disabled(hubKey.isEmpty || model.busy)
-                Text("New client launchers use this Keychain item. Existing launchers keep their authentication. This is separate from the management key and MCP accounts.").font(.caption).foregroundStyle(.secondary)
+                Text("Saved in the Keychain and written into T3 Proxy's launchers, so they start without a Keychain prompt. Running sessions keep their key. This is separate from the management key and MCP accounts.").font(.caption).foregroundStyle(.secondary)
             }
             Button("Manage MCP Connections…") { SettingsRouter.shared.pane = .connectors }.disabled(model.busy)
             if let message = model.message { Text(message).textSelection(.enabled) }
@@ -249,8 +254,11 @@ enum ProviderSetupError: Error, LocalizedError {
     try Task.checkCancellation()
     guard let codex = ClientConnectors.findExecutable(.codex), let claude = ClientConnectors.findExecutable(.claude) else { throw ProviderSetupError.clisMissing }
     let port = HubPort.current(), connections = try ServiceConnectionStore().load()
+    let key = await Task.detached { HubInferenceKey.state() }.value
     committing()
-    let result = try await mutate { try ConnectorSetup(helper: helper, codex: codex, claude: claude, hubPort: port, connections: connections).install() }
+    let result = try await mutate {
+        try ConnectorSetup(helper: helper, codex: codex, claude: claude, hubPort: port, connections: connections, inferenceKey: key).install()
+    }
     // Launched clients route through the front door; with no fallback peer it is a plain pass-through to the hub.
     PeersModel.shared.ensureAgentInstalled(hubPort: port)
     try Task.checkCancellation()

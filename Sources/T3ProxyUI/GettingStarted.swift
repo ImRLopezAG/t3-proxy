@@ -63,11 +63,28 @@ import T3ProxyCore
         return note
     }
 
+    /// Re-reads the setup state. Every hub-key change (Create/Replace Key, Save Inference Key, the automatic check,
+    /// provider setup) ends here, as does launch, so this is also where the launchers pick up the current key.
     public func refresh() async {
-        let (key, providers) = await Task.detached(priority: .utility) {
-            (HubInferenceKey.exists, T3CodeLocal.proxyProvidersInstalled())
-        }.value
-        hasHubKey = key; self.providers = providers
+        let keyRun = syncLaunchers()
+        let providers = await Task.detached(priority: .utility) { T3CodeLocal.proxyProvidersInstalled() }.value
+        if case .present = await keyRun.value { hasHubKey = true } else { hasHubKey = false }
+        self.providers = providers
+    }
+
+    private var keyTail: Task<HubKeyState, Never>?
+    /// Reads the hub key once and rewrites T3 Proxy's launchers to export it. Runs one at a time, each reading the key
+    /// when it starts, so the last request is the last written and an older read never overwrites a newer key.
+    private func syncLaunchers() -> Task<HubKeyState, Never> {
+        let previous = keyTail
+        let run = Task.detached(priority: .utility) { () -> HubKeyState in
+            _ = await previous?.value
+            let state = HubInferenceKey.state()
+            ManagedLauncher.sync(home: FileManager.default.homeDirectoryForCurrentUser, key: state)
+            return state
+        }
+        keyTail = run
+        return run
     }
 }
 
