@@ -127,6 +127,19 @@ private struct Rig {
         #expect(Date().timeIntervalSince(started) < 2)
     }
 
+    @Test func peerThatNeverAnswersFallsBackToLocalErrorAtTheDeadline() async throws {
+        let path = socketPath(), peer = StubServer(parts: [("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nlate", 3000)]); try await peer.unix(path)
+        let hub = StubServer(parts: [(local503, 0)]), hubPort = try await hub.tcp(), events = EventLog()
+        let door = FrontDoor(hubPort: hubPort, port: 0, peerHeadTimeout: .milliseconds(300),
+                             peerTarget: { FrontDoorPeer(socketPath: path, key: peerKey) }, events: { events.add($0) })
+        let port = try await door.start()
+        defer { door.stop(); hub.stop(); peer.stop() }
+        let started = Date()
+        #expect(await exchange(port, post()).data == Data(local503.utf8))
+        #expect(Date().timeIntervalSince(started) < 2)
+        #expect(peer.connections == 1 && events.all == [.peerUnreachable, .servedLocal])
+    }
+
     @Test func tunnelThatClosesWithoutBytesReturnsLocalError() async throws {
         let path = socketPath(), peer = StubServer(parts: [], readRequest: false); try await peer.unix(path)
         let rig = try await Rig.make(hub: StubServer(parts: [(local503, 0)])) { FrontDoorPeer(socketPath: path, key: peerKey) }

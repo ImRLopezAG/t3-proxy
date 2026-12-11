@@ -26,6 +26,10 @@ public final class FrontDoor: @unchecked Sendable {
 
     private let hub: NWEndpoint, bindHost: String, bindPort: UInt16
     private let peerTarget: @Sendable () -> FrontDoorPeer?
+    /// How long a replayed request may wait for the peer's response head. Claude and OpenAI streams
+    /// send their first event right away, so a healthy peer answers well inside this; a hung one
+    /// gets the original local error instead of holding the client.
+    private let peerHeadTimeout: Duration
     /// After a peer 401/403 that key is never sent again until a different key is supplied,
     /// so a wrong key cannot earn a ban on the peer's own loopback.
     public let gate: AuthGate
@@ -33,10 +37,10 @@ public final class FrontDoor: @unchecked Sendable {
     private let lock = NSLock()
     private var listener: NWListener?
 
-    public init(hubHost: String = "127.0.0.1", hubPort: UInt16, bindHost: String = "127.0.0.1", port: UInt16 = FrontDoor.port, gate: AuthGate = AuthGate(),
+    public init(hubHost: String = "127.0.0.1", hubPort: UInt16, bindHost: String = "127.0.0.1", port: UInt16 = FrontDoor.port, gate: AuthGate = AuthGate(), peerHeadTimeout: Duration = .seconds(60),
                 peerTarget: @escaping @Sendable () -> FrontDoorPeer?, events: @escaping @Sendable (FrontDoorEvent) -> Void = { _ in }) {
         hub = .hostPort(host: NWEndpoint.Host(hubHost), port: NWEndpoint.Port(rawValue: hubPort) ?? .any)
-        self.bindHost = bindHost; bindPort = port; self.gate = gate; self.peerTarget = peerTarget; self.events = events
+        self.bindHost = bindHost; bindPort = port; self.gate = gate; self.peerHeadTimeout = peerHeadTimeout; self.peerTarget = peerTarget; self.events = events
     }
 
     /// Binds 127.0.0.1 only and returns the bound port (useful when the port is 0).
@@ -118,8 +122,14 @@ public final class FrontDoor: @unchecked Sendable {
         let reader = Reader(conn)
         // Rechecked after the socket opens; only one send per key awaits its answer at a time.
         guard await gate.admit(peer.key) else { events(.peerUnreachable); return false }
+        // A peer that accepts but never starts answering is cut off so the client still gets the local error.
+        let deadline = Task { [peerHeadTimeout] in
+            try? await Task.sleep(for: peerHeadTimeout)
+            if !Task.isCancelled { conn.cancel() }
+        }
         let sent = await conn.send(head.rewritten(key: peer.key) + body)
         let respHead = sent ? await reader.head(limit: Self.headLimit) : nil
+        deadline.cancel()
         let rejected = respHead.map { [401, 403].contains(Self.status($0)) } ?? false
         if rejected { gate.reject(peer.key) }
         gate.release(peer.key)
