@@ -56,6 +56,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
     case quota = "Quota", routing = "Policies", routingEngine = "Engine", notifications = "Notifications"
     case t3code = "T3 Code", usage = "Usage", config = "Configuration", plugins = "Plugins"
     case connectors = "Connectors", pluginBrowse = "Browse Plugins", logs = "Diagnostics", proxyDeck = "Deck Migration", system = "Updates"
+    case peers = "Peers"
     var id: Self { self }
     var destination: SettingsDestination {
         switch self {
@@ -67,7 +68,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
     }
     var tab: SettingsTab {
         switch self {
-        case .connection, .config, .logs, .system: .hub
+        case .connection, .config, .logs, .system, .peers: .hub
         case .t3code: .t3code
         case .routing, .routingEngine: .routing
         case .proxyDeck: .deck
@@ -139,7 +140,7 @@ struct PreferencesPane: View {
     private var pages: [SettingsPane] {
         switch router.tab {
         case .app: [.gettingStarted, .preferences, .notifications, .recording]
-        case .hub: [.connection, .config, .system, .logs]
+        case .hub: [.connection, .config, .peers, .system, .logs]
         case .routing: [.routing, .routingEngine]
         default: []
         }
@@ -178,6 +179,7 @@ struct PreferencesPane: View {
                 case .config: ConfigPane(monitor: monitor)
                 case .system: SystemPane(monitor: monitor)
                 case .logs: LogsPane(monitor: monitor)
+                case .peers: PeersPane(monitor: monitor)
                 case .t3code: T3CodePane(monitor: monitor)
                 case .routing: RoutingPane(monitor: monitor)
                 case .routingEngine: ConfigPane(monitor: monitor, scope: .routing)

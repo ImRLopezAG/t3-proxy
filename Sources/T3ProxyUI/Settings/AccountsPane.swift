@@ -8,6 +8,7 @@ struct AccountsPane: View {
     @ObservedObject private var routingGuard: RoutingGuard
     @ObservedObject private var router = SettingsRouter.shared
     @ObservedObject private var signIn = AddAccountStore.shared
+    @ObservedObject private var health = AccountHealthStore.shared
     @State private var search = ""
     @State private var filter = AccountFilter.all
     @State private var selection: Credential.ID?
@@ -196,11 +197,14 @@ struct AccountsPane: View {
         .opacity(c.disabled ? 0.6 : 1)
     }
 
-    @ViewBuilder private func status(_ c: Credential) -> some View {
-        if let pause = routingGuard.pause(for: c), pause.ownedMarker != nil {
-            Label("Team guard", systemImage: "pause.circle").font(.caption).foregroundStyle(.secondary)
-                .help("Paused until \(pause.resetAt.formatted(date: .abbreviated, time: .shortened))")
-        } else { StatusLabel(c: c, quota: quota(for: c)).font(.caption) }
+    private func status(_ c: Credential) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let pause = routingGuard.pause(for: c), pause.ownedMarker != nil {
+                Label("Team guard", systemImage: "pause.circle").font(.caption).foregroundStyle(.secondary)
+                    .help("Paused until \(pause.resetAt.formatted(date: .abbreviated, time: .shortened))")
+            } else { StatusLabel(c: c, quota: quota(for: c)).font(.caption) }
+            if let h = health.state(for: c.name), h != .healthy { AccountHealthBadge(state: h).font(.caption) }
+        }
     }
 
     @ViewBuilder private var banner: some View {
@@ -317,6 +321,7 @@ struct AccountInspector: View {
     let edit: (EditRequest) -> Void
     let canReauthenticate: Bool
     let reauthenticate: () -> Void
+    @ObservedObject private var health = AccountHealthStore.shared
 
     private var account: Account? {
         monitor.accounts.first { $0.name == c.name || $0.name + ".json" == c.name }
@@ -340,6 +345,13 @@ struct AccountInspector: View {
                 }
                 if let org = c.org { LabeledContent("Organization", value: org) }
                 LabeledContent("Routing status") { StatusLabel(c: c, quota: accountQuota(monitor, c)) }
+                if let h = health.state(for: c.name), h != .healthy {
+                    LabeledContent("Login health") { AccountHealthBadge(state: h) }
+                    if h.wantsSignIn, c.reauthenticationProvider != nil {
+                        Button("Sign in again…", systemImage: "person.crop.circle.badge.exclamationmark", action: reauthenticate)
+                            .buttonStyle(.borderedProminent).disabled(!canReauthenticate)
+                    }
+                }
             }
             Section("Manage account") {
                 Toggle("Enabled", isOn: Binding(get: { !c.disabled }, set: { ask(.setDisabled(c, !$0)) }))
@@ -379,6 +391,47 @@ struct AccountInspector: View {
             }
         }.formStyle(.grouped)
     }
+}
+
+/// A login's health, with its own symbol and words so it never relies on color alone.
+struct AccountHealthBadge: View {
+    let state: AccountHealthState
+    var body: some View {
+        Label(state.title, systemImage: state.symbol).foregroundStyle(state == .healthy ? .green : state == .stuckDisabled ? .secondary : .red)
+            .help(state.help)
+    }
+}
+
+extension AccountHealthState {
+    var title: String {
+        switch self {
+        case .healthy: "Healthy"
+        case .needsSignIn: "Sign in again"
+        case .refreshFailing: "Refresh failing"
+        case .stuckDisabled: "Disabled 24h+"
+        case .expired: "Expired"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .healthy: "checkmark.seal"
+        case .needsSignIn: "person.crop.circle.badge.exclamationmark"
+        case .refreshFailing: "arrow.triangle.2.circlepath.circle"
+        case .stuckDisabled: "pause.rectangle"
+        case .expired: "clock.badge.exclamationmark"
+        }
+    }
+    var help: String {
+        switch self {
+        case .healthy: "The login is working."
+        case .needsSignIn: "The provider no longer accepts this login. Sign in again."
+        case .refreshFailing: "The proxy failed to refresh this login 3 or more times in 6 hours."
+        case .stuckDisabled: "This login has been disabled for a day or more."
+        case .expired: "The login's access ran out and wasn't refreshed."
+        }
+    }
+    /// States a fresh sign-in fixes.
+    var wantsSignIn: Bool { self == .needsSignIn || self == .expired || self == .refreshFailing }
 }
 
 private struct ReauthenticateButton: View {

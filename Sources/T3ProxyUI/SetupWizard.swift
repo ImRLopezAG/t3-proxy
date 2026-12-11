@@ -139,7 +139,7 @@ import T3ProxyCore
     /// Follows the config's `server.port` so the app and the launchers talk to the hub.
     private func adoptPort(of text: String, _ monitor: Monitor) async {
         guard let port = HubConfigText.port(text), HubPort.isValid(port), port != HubPort.current() else { return }
-        _ = HubPort.save(port); await monitor.setEndpoint(ProxyEndpoint(port: port))
+        _ = HubPort.save(port); PeersModel.shared.hubPortChanged(port); await monitor.setEndpoint(ProxyEndpoint(port: port))
     }
 
     /// Starts the service when the hub doesn't answer. Returns whether it had to start it.

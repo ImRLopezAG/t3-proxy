@@ -4,14 +4,72 @@ import CryptoKit
 /// Request-level lock shared by every management request (polling, Settings, writes).
 /// After a 401/403 the rejected key is never sent again, even after remove and re-entry,
 /// until a different key is saved: each failure counts toward the hub's 30-minute loopback ban.
-/// Only SHA-256 digests are kept, in memory.
+/// Only SHA-256 digests are kept: in memory, and with `persistingTo` also in an owner-only file
+/// so a restarted process does not resend a key that was already rejected.
 public final class AuthGate: @unchecked Sendable {
     private let lock = NSLock()
     private var rejected: Set<Data> = []
-    public init() {}
+    private var inFlight: Set<Data> = []
+    private var waiters: [Data: [CheckedContinuation<Bool?, Never>]] = [:]
+    private let file: URL?
+    public init(persistingTo file: URL? = nil) {
+        self.file = file
+        if let file, let text = Self.readOwnerOnly(file) {
+            rejected = Set(text.split(separator: "\n").compactMap { Self.fromHex(String($0)) })
+        }
+    }
     private static func digest(_ k: String) -> Data { Data(SHA256.hash(data: Data(k.utf8))) }
     public func permits(_ key: String) -> Bool { !key.isEmpty && lock.withLock { !rejected.contains(Self.digest(key)) } }
-    public func reject(_ key: String) { _ = lock.withLock { rejected.insert(Self.digest(key)) } }
+    public func reject(_ key: String) {
+        lock.withLock {
+            guard rejected.insert(Self.digest(key)).inserted, let file else { return }
+            let text = rejected.map { $0.map { String(format: "%02x", $0) }.joined() }.sorted().joined(separator: "\n")
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try? ConnectorFiles.write(Data(text.utf8), to: file)
+        }
+    }
+
+    /// Serializes sends of one key until each answer's head arrives, so a rejection seen by one
+    /// attempt stops every queued one. False when the key is rejected; pair a true with `release`.
+    public func admit(_ key: String) async -> Bool {
+        let d = Self.digest(key)
+        while true {
+            let admitted: Bool? = await withCheckedContinuation { (cont: CheckedContinuation<Bool?, Never>) in
+                lock.lock()
+                if key.isEmpty || rejected.contains(d) { lock.unlock(); cont.resume(returning: false) }
+                else if inFlight.insert(d).inserted { lock.unlock(); cont.resume(returning: true) }
+                else {
+                    // Wait for the current holder, then check again.
+                    waiters[d, default: []].append(cont)
+                    lock.unlock()
+                }
+            }
+            if let admitted { return admitted }
+        }
+    }
+
+    public func release(_ key: String) {
+        let d = Self.digest(key)
+        let woken: [CheckedContinuation<Bool?, Never>] = lock.withLock { inFlight.remove(d); return waiters.removeValue(forKey: d) ?? [] }
+        woken.forEach { $0.resume(returning: nil) }
+    }
+
+    private static func fromHex(_ hex: String) -> Data? {
+        guard hex.count == 64 else { return nil }
+        var out = Data(), chars = Array(hex.utf8)[...]
+        while !chars.isEmpty {
+            guard let b = UInt8(String(decoding: chars.prefix(2), as: UTF8.self), radix: 16) else { return nil }
+            out.append(b); chars = chars.dropFirst(2)
+        }
+        return out
+    }
+
+    private static func readOwnerOnly(_ url: URL) -> String? {
+        var st = stat()
+        guard lstat(url.path, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_uid == getuid(), st.st_mode & 0o077 == 0,
+              let data = FileManager.default.contents(atPath: url.path) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
 }
 
 /// Hub status text can quote upstream errors (headers, token-bearing URLs), so only a fixed

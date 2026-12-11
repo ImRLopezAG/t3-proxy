@@ -6,6 +6,7 @@ import T3ProxyCore
 /// Which alerts post a notification, the low-quota threshold, and the notification permission.
 struct NotificationsPane: View {
     @ObservedObject var notifier: Notifier
+    @ObservedObject private var health = AccountHealthStore.shared
 
     init(monitor: Monitor) {
         _notifier = ObservedObject(wrappedValue: Notifier.shared(for: monitor, live: LiveQuotaModel.shared(for: monitor)))
@@ -41,6 +42,24 @@ struct NotificationsPane: View {
                 .disabled(!notifier.settings.isOn(.lowQuota))
             } header: { Text("Alerts") } footer: {
                 Text("Each alert is shown once per account and limit period: low quota and used up for the 5-hour and weekly limits, a banked reset expiring within 48 hours, an account going on hold, and the proxy stopping and coming back. Nothing is shown at launch for things you were already told about.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+
+            Section {
+                ForEach(AlertKind.healthKinds) { k in toggle(k) }
+                if health.refreshLogAvailable == false {
+                    Label("Refresh failures can't be detected: turn on the hub's logging to file (logging-to-file in its config).",
+                          systemImage: "doc.badge.ellipsis").foregroundStyle(.secondary)
+                }
+            } header: { Text("Account health") } footer: {
+                Text("Shown when a login needs signing in again, has expired, keeps failing to refresh, or has been disabled for a day, and repeated once a day while it lasts. A login that is already broken is announced too.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+
+            Section {
+                ForEach(AlertKind.peerKinds) { k in toggle(k) }
+            } header: { Text("Peers") } footer: {
+                Text("Shown when a login on a peer Mac needs attention, or when this Mac and a peer hold the same copied login. Repeated once a day while it lasts.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
 

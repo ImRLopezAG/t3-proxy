@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Two Macs, separate logins.** Settings → CLIProxyAPI → Peers lets you add your other Mac by its Tailscale address and SSH user. See [docs/MULTI-MAC.md](docs/MULTI-MAC.md).
+- **Sign in on the peer from here.** Start a Claude or Codex login on the other Mac. The sign-in page opens in this Mac's browser, and the new login is saved on the peer with its own tokens.
+- **Peer fallback.** When every local account for a request is unavailable, Claude Proxy and Codex Proxy clients retry it on the peer's proxy. If the peer can't be reached, you get the local error right away. A small front door on 127.0.0.1:8319 runs as a LaunchAgent so running sessions survive app restarts.
+- **Login health.** Logins that need signing in again, keep failing to refresh, stay disabled or have expired now get a notification, repeated daily, and a status in the panel and in Accounts. This includes logins that were already broken before you updated.
+- **Copied login warning.** T3 Proxy warns you when both Macs hold the same copied login. The check compares salted fingerprints, and no token ever leaves its Mac.
+
 ## 0.3.4 — 2026-12-03
 
 - **Set up from scratch.** Settings → T3 Proxy → Setup has a **Set Up Everything** button that installs CLIProxyAPI with Homebrew, configures and starts it, installs Codex CLI and Claude Code if they're missing, and creates the Codex Proxy and Claude Proxy folders and T3 Code providers. Each step can also be run on its own.

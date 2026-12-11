@@ -3,6 +3,19 @@ import Combine
 import UserNotifications
 import T3ProxyCore
 
+/// The latest health of each local login, by auth file name, for the panel and Settings → Accounts.
+@MainActor
+public final class AccountHealthStore: ObservableObject {
+    public static let shared = AccountHealthStore()
+    @Published public private(set) var states: [String: AccountHealthState] = [:]
+    /// Nil until the hub log was read; false when the hub's logging to file is off.
+    @Published public private(set) var refreshLogAvailable: Bool?
+    func update(_ s: [String: AccountHealthState]) { if s != states { states = s } }
+    func setRefreshLog(_ on: Bool) { if refreshLogAvailable != on { refreshLogAvailable = on } }
+    /// The state for a credential or panel account name (with or without `.json`).
+    public func state(for name: String) -> AccountHealthState? { states[name] ?? states[name + ".json"] }
+}
+
 /// Watches Monitor and LiveQuotaModel, runs `AlertRules`, and posts user notifications.
 /// Also feeds the quota history used for forecasts (`QuotaForecaster`).
 @MainActor
@@ -27,6 +40,12 @@ public final class Notifier: NSObject, ObservableObject, UNUserNotificationCente
     private var threadState = T3ThreadAlertState()
     private var bag: Set<AnyCancellable> = []
     private var started = false
+    /// Credentials, the auth dir and the hub log are read at most this often.
+    private static let healthEvery: TimeInterval = 300
+    private var healthReadAt = Date.distantPast
+    private var healthReading = false
+    private var health: [AlertHealth]?
+    private var peer: AlertPeer?
 
     private init(monitor: Monitor, live: LiveQuotaModel) {
         self.monitor = monitor; self.live = live
@@ -51,6 +70,11 @@ public final class Notifier: NSObject, ObservableObject, UNUserNotificationCente
             .debounce(for: .seconds(2), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.evaluate() }
             .store(in: &bag)
+        let peers = PeersModel.shared
+        peers.$health.map(\.alertPeer).removeDuplicates()
+            .sink { [weak self] p in self?.peer = p; self?.evaluate() }
+            .store(in: &bag)
+        peers.startHealthPolling()
         let t3 = T3CodeModel.shared()
         t3.$snapshot.combineLatest(t3.$status)
             .sink { [weak self] snapshot, status in
@@ -82,13 +106,45 @@ public final class Notifier: NSObject, ObservableObject, UNUserNotificationCente
             alert.label = a.quotaLabel(among: accounts)
             return alert
         }
+        if known, !healthReading, now.timeIntervalSince(healthReadAt) >= Self.healthEvery {
+            healthReading = true
+            Task { await readHealth() }
+        }
         let snapshot = AlertSnapshot(reachability: monitor.reachability,
                                      accounts: known ? labeled : nil,
-                                     credits: credits)
+                                     credits: credits, health: health, peer: peer)
         let (alerts, next) = AlertRules.evaluate(state ?? AlertState(), snapshot, settings: settings, now: now)
         if next != state { state = next; save(next, Self.stateKey) }
         guard !alerts.isEmpty else { return }
         Task { await post(alerts) }
+    }
+
+    /// Reads v8 credentials, the local auth dir and the hub log tail, classifies each login, writes the
+    /// health snapshot another Mac's peer report serves, then re-runs the rules.
+    private func readHealth() async {
+        defer { healthReading = false; healthReadAt = Date() }
+        guard let credentials = try? await monitor.management({ try await $0.credentials(key: $1) }) else { return }
+        var st = state ?? AlertState()
+        let cursor = st.logCursor
+        do {
+            let tail = try await monitor.management { try await $0.logsTail(cursor: cursor, limit: 2000, key: $1) }
+            AccountHealthStore.shared.setRefreshLog(AccountHealth.ingest(tail, into: &st, now: Date()))
+        } catch LogsError.invalidCursor { st.logCursor = nil } catch {}
+        let salt = PeerReport.makeSalt()
+        let scanned = await Task.detached(priority: .utility) { AuthDirScanner.scan(directory: AuthDirScanner.installedAuthDirectory(), salt: salt) }.value
+        let now = Date()
+        let entries = AccountHealth.evaluate(credentials, scanned: scanned, state: &st, now: now)
+        // Rules may have run during the reads above: keep their state and take only the health fields.
+        var merged = state ?? AlertState()
+        merged.logCursor = st.logCursor; merged.refreshFailures = st.refreshFailures; merged.disabledSince = st.disabledSince
+        if merged != state { state = merged; save(merged, Self.stateKey) }
+        health = entries
+        AccountHealthStore.shared.update(Dictionary(zip(credentials.map(\.name), entries.map(\.state)), uniquingKeysWith: { a, _ in a }))
+        let snapshot = HealthSnapshot(generatedAt: now, entries: zip(credentials, entries).map { c, h in
+            HealthSnapshot.Entry(provider: c.providerName, fileHash: h.key, state: h.state, evaluatedAt: now)
+        })
+        Task.detached(priority: .utility) { try? snapshot.write() }
+        evaluate()
     }
 
     private func post(_ alerts: [Alert]) async {
