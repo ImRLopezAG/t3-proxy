@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.5 — 2026-12-11
 
 - **Two Macs, separate logins.** Settings → CLIProxyAPI → Peers lets you add your other Mac by its Tailscale address and SSH user. See [docs/MULTI-MAC.md](docs/MULTI-MAC.md).
 - **Sign in on the peer from here.** Start a Claude or Codex login on the other Mac. The sign-in page opens in this Mac's browser, and the new login is saved on the peer with its own tokens.
