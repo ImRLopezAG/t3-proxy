@@ -10,6 +10,21 @@ import T3ProxyCore
             launch(Array(args.dropFirst(2)))
             return
         }
+        if args.count == 2, PeerCommand.commands.contains(args[1]) {
+            // Only peer-report reads stdin (a 64-hex salt); cap it so a stray stream can't grow without bound.
+            var input = Data()
+            if args[1] == "peer-report" {
+                var buffer = [UInt8](repeating: 0, count: 256)
+                while input.count <= 128 {
+                    let count = Darwin.read(STDIN_FILENO, &buffer, buffer.count)
+                    if count <= 0 { break }
+                    input.append(contentsOf: buffer.prefix(count))
+                }
+            }
+            let result = PeerCommand.run(args[1], stdin: input, authDir: AuthDirScanner.installedAuthDirectory(), supportDir: HealthSnapshot.defaultDirectory)
+            FileHandle.standardOutput.write(result.output)
+            exit(result.status)
+        }
         guard args.count == 3, args[1] == "connect", let id = UUID(uuidString: args[2]) else {
             FileHandle.standardError.write(Data("Usage: T3Connectors connect <connection-id>\n".utf8)); exit(2)
         }
