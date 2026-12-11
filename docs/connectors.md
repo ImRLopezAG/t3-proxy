@@ -40,8 +40,8 @@ the launcher, nothing prompts.
 - **Kept current.** T3 Proxy rewrites the launchers at launch and after every hub-key change: Create Key, Replace Key,
   Save Inference Key, and the automatic check. Without a saved key, the launcher has no export line. When the Keychain
   can't be read, the launchers are left as they are.
-- **Fallbacks.** A key already in the client's environment still wins. A launcher without an export line still reads
-  the Keychain, as before.
+- **Fallbacks.** The launcher's export sets the key, replacing any value already in the environment. A launcher
+  without an export line uses a key from the environment when there is one, and otherwise reads the Keychain, as before.
 - **Hand edits.** A launcher with one hand-added `export` of the key variable, holding a plain value, still counts as
   T3 Proxy's and is rewritten with the saved key. A launcher with anything else (a command substitution, extra commands)
   is yours and is never overwritten.

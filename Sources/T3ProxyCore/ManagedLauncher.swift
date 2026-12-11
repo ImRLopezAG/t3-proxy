@@ -19,12 +19,11 @@ public enum HubKeyState: Sendable, Equatable {
 /// launch, which after an ad-hoc-signed update would block on an "allow access" prompt nobody can click on a
 /// headless Mac. The key is a local-only hub client key; CLIProxyAPI already stores it in plain text in config.yaml.
 public enum ManagedLauncher {
-    /// Larger files are never treated as ours.
     static let maxSize = 4096
-    /// Keeps the rendered script well under `maxSize` whatever the exec line holds.
+    /// The longest export value, measured as rendered (single-quoted, so each `'` costs four bytes). Keeps the
+    /// script well under `maxSize` whatever the exec line holds, so a launcher we write is always one we recognize.
     static let maxKeyBytes = 1024
-    /// (kind, proxy home folder) for each launcher.
-    static let launchers = [("codex", ".codex-proxy"), ("claude", ".claude-proxy")]
+    static let launchers = [(kind: "codex", folder: ".codex-proxy"), (kind: "claude", folder: ".claude-proxy")]
 
     public static func keyVariable(kind: String) -> String { kind == "codex" ? "CLIPROXY_API_KEY" : "ANTHROPIC_AUTH_TOKEN" }
 
@@ -37,7 +36,7 @@ public enum ManagedLauncher {
 
     /// A key the launcher can carry on one line and still recognize afterwards.
     public static func isEmbeddable(_ key: String) -> Bool {
-        !key.isEmpty && key.utf8.count <= maxKeyBytes
+        !key.isEmpty && quoted(key).utf8.count <= maxKeyBytes
             && !key.unicodeScalars.contains { $0 == "\n" || $0 == "\r" || $0 == "\0" }
     }
 
@@ -48,7 +47,6 @@ public enum ManagedLauncher {
         "exec \(quoted(helper)) launch \(kind) \(quoted(home)) \(quoted(binary)) \(port) \"$@\""
     }
 
-    /// The launcher text. `key` is left out unless it is embeddable.
     static func render(kind: String, execLine: String, key: String?) -> String {
         let export = key.flatMap { isEmbeddable($0) ? "export \(keyVariable(kind: kind))=\(quoted($0))\n" : nil } ?? ""
         return "#!/bin/sh\n" + export + execLine + "\n"
@@ -61,17 +59,46 @@ public enum ManagedLauncher {
     }
 
     /// The parts of a launcher T3 Proxy owns, or nil for anything a user wrote. Ours is a shebang, at most one
-    /// `export <VAR>=<literal>` line for this kind's key variable (written by T3 Proxy or added by hand), and the
-    /// `exec '<…>/T3Connectors' launch <kind> …` line.
+    /// `export <VAR>=<literal>` line for this kind's key variable (written by T3 Proxy or added by hand), and exactly
+    /// the exec line `execLine` renders. Only what `render` reproduces is ours, so a rewrite never drops a user's
+    /// redirection, extra argument or a key value it can't carry.
     static func parse(_ data: Data, kind: String) -> Parsed? {
         guard data.count < maxSize, let text = String(data: data, encoding: .utf8) else { return nil }
         let lines = text.components(separatedBy: "\n").filter { !$0.isEmpty }
-        guard (2...3).contains(lines.count), lines[0] == "#!/bin/sh", let exec = lines.last,
-              exec.hasPrefix("exec '"), exec.contains("/T3Connectors' launch \(kind) ") else { return nil }
+        guard (2...3).contains(lines.count), lines[0] == "#!/bin/sh", let exec = lines.last, isOwnExecLine(exec, kind: kind) else { return nil }
         guard lines.count == 3 else { return Parsed(execLine: exec, exportedKey: nil) }
         let prefix = "export \(keyVariable(kind: kind))="
-        guard lines[1].hasPrefix(prefix), let value = literal(lines[1].dropFirst(prefix.count)) else { return nil }
+        guard lines[1].hasPrefix(prefix), let value = literal(lines[1].dropFirst(prefix.count)),
+              value.isEmpty || isEmbeddable(value) else { return nil }
         return Parsed(execLine: exec, exportedKey: value.isEmpty ? nil : value)
+    }
+
+    /// `exec '<…>/T3Connectors' launch <kind> '<home>' '<binary>' <port> "$@"` and nothing else, byte for byte as
+    /// `execLine` writes it.
+    static func isOwnExecLine(_ line: String, kind: String) -> Bool {
+        let launch = " launch \(kind) "
+        guard line.hasPrefix("exec "), let helper = singleQuoted(Substring(line).dropFirst(5)),
+              helper.value.hasPrefix("/"), helper.value.hasSuffix("/T3Connectors"), helper.rest.hasPrefix(launch),
+              let home = singleQuoted(helper.rest.dropFirst(launch.count)), home.rest.first == " ",
+              let binary = singleQuoted(home.rest.dropFirst()), binary.rest.first == " ",
+              let space = binary.rest.dropFirst().firstIndex(of: " "),
+              let port = Int(binary.rest.dropFirst()[..<space]), (1...65535).contains(port) else { return false }
+        return line == execLine(helper: helper.value, kind: kind, home: home.value, binary: binary.value, port: port)
+    }
+
+    /// One single-quoted shell word at the start of `text` (with `'\''` for a literal quote), and what follows it.
+    static func singleQuoted(_ text: Substring) -> (value: String, rest: Substring)? {
+        var value = "", rest = text
+        while true {
+            guard rest.first == "'" else { return nil }
+            rest = rest.dropFirst()
+            guard let close = rest.firstIndex(of: "'") else { return nil }
+            value += rest[..<close]
+            rest = rest[rest.index(after: close)...]
+            guard rest.hasPrefix("\\'") else { return (value, rest) }
+            value += "'"
+            rest = rest.dropFirst(2)
+        }
     }
 
     /// What /bin/sh assigns for one literal word: single-quoted (with `'\''`), double-quoted without `$`, backtick or
@@ -81,18 +108,8 @@ public enum ManagedLauncher {
         while let last = word.last, last == " " || last == "\t" { word = word.dropLast() }
         guard let first = word.first else { return "" }
         if first == "'" {
-            var value = "", rest = word
-            while true {
-                guard rest.first == "'" else { return nil }
-                rest = rest.dropFirst()
-                guard let close = rest.firstIndex(of: "'") else { return nil }
-                value += rest[..<close]
-                rest = rest[rest.index(after: close)...]
-                if rest.isEmpty { return value }
-                guard rest.hasPrefix("\\'") else { return nil }
-                value += "'"
-                rest = rest.dropFirst(2)
-            }
+            guard let word = singleQuoted(word), word.rest.isEmpty else { return nil }
+            return word.value
         }
         if first == "\"" {
             let inner = word.dropFirst()
@@ -144,7 +161,6 @@ public enum ManagedLauncher {
         return changed
     }
 
-    /// Removes group and other access from a folder that will hold a key.
     static func makePrivate(_ path: String) {
         let current = mode(path)
         if current & 0o077 != 0 { chmod(path, current & ~0o077) }

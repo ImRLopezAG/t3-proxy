@@ -529,7 +529,6 @@ public enum T3CodeLocal {
                 guard let home = inst.homePath, let kind = inst.kind else { continue }
                 var cfg = kind == .claude ? readClaude(home: home) : readCodex(home: home, launcher: inst.binaryPath)
                 if let launcher = managedLauncher(inst.binaryPath, kind: kind) {
-                    // The launcher's own export is what the client gets; the Keychain is its fallback.
                     if let exported = launcher.exportedKey {
                         cfg = withManagedKey(cfg, key: exported, inLauncher: true)
                     } else {

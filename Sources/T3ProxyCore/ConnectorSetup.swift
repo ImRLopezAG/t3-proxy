@@ -111,8 +111,8 @@ public struct ConnectorSetup: Sendable {
         if try read(".claude-proxy/settings.json") == nil {
             try stage(".claude-proxy/settings.json", encoded(["env": ["ANTHROPIC_BASE_URL": "http://127.0.0.1:\(hubPort)"]]))
         }
-        for (folder, binary) in [(".codex-proxy", codex), (".claude-proxy", claude)] {
-            let kind = folder == ".codex-proxy" ? "codex" : "claude"
+        for (kind, folder) in ManagedLauncher.launchers {
+            let binary = kind == "codex" ? codex : claude
             let launcher = "\(folder)/t3-\(kind)"
             // An older T3 Proxy launcher (e.g. from another app location or hub port, or with a hand-added key export)
             // is refreshed; anything else is kept.

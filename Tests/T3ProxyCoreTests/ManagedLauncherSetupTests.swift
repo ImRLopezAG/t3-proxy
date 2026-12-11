@@ -142,6 +142,27 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(".codex-proxy/t3-codex").path))
     }
 
+    /// The key never lands on, and no mode change reaches, whatever a symlinked launcher or folder points at.
+    @Test func syncNeverFollowsSymlinks() throws {
+        let root = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        try install(root, .absent)
+        let fm = FileManager.default
+        let target = root.appendingPathComponent("elsewhere.sh")
+        try fm.copyItem(at: root.appendingPathComponent(".codex-proxy/t3-codex"), to: target)
+        chmod(target.path, 0o755)
+        try fm.removeItem(at: root.appendingPathComponent(".codex-proxy/t3-codex"))
+        try fm.createSymbolicLink(at: root.appendingPathComponent(".codex-proxy/t3-codex"), withDestinationURL: target)
+        let realClaude = root.appendingPathComponent("real-claude")
+        try fm.moveItem(at: root.appendingPathComponent(".claude-proxy"), to: realClaude)
+        chmod(realClaude.path, 0o755)
+        try fm.createSymbolicLink(at: root.appendingPathComponent(".claude-proxy"), withDestinationURL: realClaude)
+        let before = try [Data(contentsOf: target), Data(contentsOf: realClaude.appendingPathComponent("t3-claude"))]
+
+        #expect(ManagedLauncher.sync(home: root, key: .present("sk-k")).isEmpty)
+        #expect(try [Data(contentsOf: target), Data(contentsOf: realClaude.appendingPathComponent("t3-claude"))] == before)
+        #expect(try mode(target.path) == 0o755 && mode(realClaude.path) == 0o755)
+    }
+
     @Test func syncWaitsOutARunningSetup() throws {
         let root = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
         try install(root, .absent)

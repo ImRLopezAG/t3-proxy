@@ -77,6 +77,32 @@ import Testing
         #expect(ManagedLauncher.parse(data(text), kind: "codex") == nil)
     }
 
+    /// Only an exec line setup would write itself is ours, so a rewrite never drops a user's change to it.
+    @Test(arguments: [
+        " 2>>\"$HOME/client.log\"", " --verbose", "; echo hi",
+    ])
+    func execLineCustomizationsStayUserOwned(suffix: String) {
+        #expect(ManagedLauncher.parse(data("#!/bin/sh\n\(exec)\(suffix)\n"), kind: "codex") == nil)
+    }
+
+    @Test func execLineMustLaunchT3Connectors() {
+        let other = exec.replacingOccurrences(of: "/T3Connectors'", with: "/other'")
+        #expect(ManagedLauncher.parse(data("#!/bin/sh\n\(other)\n"), kind: "codex") == nil)
+        let badPort = exec.replacingOccurrences(of: " 8317 ", with: " 99999 ")
+        #expect(ManagedLauncher.parse(data("#!/bin/sh\n\(badPort)\n"), kind: "codex") == nil)
+        let quotedPath = ManagedLauncher.execLine(helper: "/Apps/it's/T3Connectors", kind: "codex", home: "/h", binary: "/b", port: 8317)
+        #expect(ManagedLauncher.parse(data("#!/bin/sh\n\(quotedPath)\n"), kind: "codex")?.execLine == quotedPath)
+    }
+
+    /// A key setup could not write back (too long once quoted) makes the launcher user-owned rather than one whose
+    /// key a rewrite would silently drop.
+    @Test func keysTooLongToRewriteAreNotOurs() {
+        #expect(!ManagedLauncher.isEmbeddable(String(repeating: "'", count: 300)))
+        #expect(ManagedLauncher.isEmbeddable(String(repeating: "k", count: 1000)))
+        let long = String(repeating: "k", count: 1500)
+        #expect(ManagedLauncher.parse(data("#!/bin/sh\nexport CLIPROXY_API_KEY=\(long)\n\(exec)\n"), kind: "codex") == nil)
+    }
+
     @Test func rejectsOversizedFiles() {
         let padded = "#!/bin/sh\nexport CLIPROXY_API_KEY='\(String(repeating: "k", count: 4096))'\n\(exec)\n"
         #expect(ManagedLauncher.parse(data(padded), kind: "codex") == nil)

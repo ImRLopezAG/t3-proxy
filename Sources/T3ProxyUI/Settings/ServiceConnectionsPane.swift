@@ -137,7 +137,6 @@ final class ProxyClientSetupModel: ObservableObject {
     @Published private(set) var hasHubKey = false
     func refreshKeyState() {
         Task { @MainActor in
-            // One Keychain read: the refresh also brings the launchers in line with the key.
             await ProxySetupStatus.shared.refresh()
             hasHubKey = ProxySetupStatus.shared.hasHubKey ?? false
         }
@@ -171,7 +170,7 @@ final class ProxyClientSetupModel: ObservableObject {
         operation = Task { @MainActor in
             defer { busy = false; committing = false }
             committing = true
-            do { try await mutate { try ConnectorCredentialStore(account: "hub-inference").save(.init(accessToken: value)) }; try Task.checkCancellation(); message = "Inference key saved in the Keychain and T3 Proxy's launchers. New sessions use it."; refreshKeyState(); onChange?() }
+            do { try await mutate { try HubInferenceKey.save(value) }; try Task.checkCancellation(); message = "Inference key saved in the Keychain and T3 Proxy's launchers. New sessions use it."; refreshKeyState(); onChange?() }
             catch { if !Task.isCancelled { message = "The inference key could not be saved." } }
         }
     }
