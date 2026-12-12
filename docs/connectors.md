@@ -21,6 +21,32 @@ refuses symlinked configuration paths, and only replaces marked/recognized manag
 changes need fresh client sessions. Removing a connection also stops existing relays from forwarding its
 next request; revoke provider consent separately when needed.
 
+## Launchers and the hub key
+
+Set Up Providers writes two launchers, `~/.codex-proxy/t3-codex` and `~/.claude-proxy/t3-claude`. T3 Code runs them for
+Codex Proxy and Claude Proxy. Each one is a shebang, a line that exports the hub key (`CLIPROXY_API_KEY` for Codex,
+`ANTHROPIC_AUTH_TOKEN` for Claude) unless the environment already has one, and an `exec` of the bundled
+`T3Connectors launch`. The key is single-quoted so the shell reads it back exactly.
+
+The key is in the launcher so `T3Connectors` never reads the Keychain when a client starts. The app is ad-hoc signed,
+so every update changes the helper's signature and the Keychain asks again whether it may read the item. On a remote
+or headless Mac nobody can answer, the launcher hangs, and T3 Code shows the provider as unavailable. With the key in
+the launcher, nothing prompts.
+
+- **Trade-off.** The key now sits in plain text in two files. It is a local-only hub client key that only works against
+  the hub on 127.0.0.1, and CLIProxyAPI already stores it in plain text in its `config.yaml`. The launchers are mode
+  0700, their folders lose group and other access, and every write goes to a private temp file that is renamed into
+  place, so the key is never readable by other users, even briefly.
+- **Kept current.** T3 Proxy rewrites the launchers at launch and after every hub-key change: Create Key, Replace Key,
+  Save Inference Key, and the automatic check. Without a saved key, the launcher has no export line. When the Keychain
+  can't be read, the launchers are left as they are.
+- **Fallbacks.** A non-empty key already in the environment, from T3 Code or a shell, still wins; the launcher's key
+  is used only when there is none. A launcher without a key line reads the Keychain in that case, as before.
+- **Hand edits.** A launcher with one hand-added `export` of the key variable, holding a plain value, still counts as
+  T3 Proxy's and is rewritten with the saved key in the form above. A launcher with anything else (a command substitution, extra commands)
+  is yours and is never overwritten.
+- **Never shown.** The key never appears in logs, messages or diagnostics. T3 Code's provider check compares digests only.
+
 ## Quick connections
 
 Settings → Plugins → Connectors → Add MCP Connection offers a searchable list. Selecting a service fills in its

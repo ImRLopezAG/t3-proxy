@@ -11,6 +11,8 @@ enum ConnectorFiles {
         let fd = Darwin.open(temp.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode)
         guard fd >= 0 else { throw ServiceConnectionError.storage }
         defer { Darwin.close(fd); try? FileManager.default.removeItem(at: temp) }
+        // The exact mode, before any byte is written: the umask must not strip a launcher's exec bit.
+        guard fchmod(fd, mode) == 0 else { throw ServiceConnectionError.storage }
         try data.withUnsafeBytes { bytes in
             var offset = 0
             while offset < bytes.count {

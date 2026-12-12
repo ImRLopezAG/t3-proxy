@@ -21,15 +21,12 @@ public struct ConnectorSetup: Sendable {
     let claude: String
     let hubPort: Int
     let connections: [ServiceConnection]
-    public init(home: URL = FileManager.default.homeDirectoryForCurrentUser, helper: String, codex: String, claude: String, hubPort: Int, connections: [ServiceConnection] = []) {
+    /// The hub key the launchers export. `unreadable` (the default) keeps whatever export an existing launcher has.
+    let inferenceKey: HubKeyState
+    public init(home: URL = FileManager.default.homeDirectoryForCurrentUser, helper: String, codex: String, claude: String, hubPort: Int,
+                connections: [ServiceConnection] = [], inferenceKey: HubKeyState = .unreadable) {
         self.home = home; self.helper = helper; self.codex = codex; self.claude = claude; self.hubPort = hubPort; self.connections = connections
-    }
-    /// A two-line script this type wrote: shebang plus `exec '<…>/T3Connectors' launch <kind> …`.
-    static func isOwnLauncher(_ data: Data, kind: String) -> Bool {
-        guard data.count < 4096, let text = String(data: data, encoding: .utf8) else { return false }
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
-        return lines.count == 2 && lines[0] == "#!/bin/sh" && lines[1].hasPrefix("exec '")
-            && lines[1].contains("/T3Connectors' launch \(kind) ")
+        self.inferenceKey = inferenceKey
     }
 
     public func install() throws -> Result {
@@ -41,7 +38,7 @@ public struct ConnectorSetup: Sendable {
         defer { Darwin.close(setupLock) }
         guard flock(setupLock, LOCK_EX | LOCK_NB) == 0 else { throw ConnectorSetupError.changed }
         defer { flock(setupLock, LOCK_UN) }
-        struct Write { let url: URL; let before: Data?; let after: Data; let mode: Int }
+        struct Write { let url: URL; let before: Data?; let after: Data; let mode: Int; let backup: Bool; let privateFolder: Bool }
         var writes: [Write] = []
         var links: [(URL, URL)] = []
         func checked(_ relative: String) throws -> URL {
@@ -61,9 +58,9 @@ public struct ConnectorSetup: Sendable {
             guard fm.fileExists(atPath: url.path) else { return nil }
             return try Data(contentsOf: url)
         }
-        func stage(_ relative: String, _ after: Data, mode: Int = 0o600) throws {
+        func stage(_ relative: String, _ after: Data, mode: Int = 0o600, backup: Bool = true, privateFolder: Bool = false) throws {
             let url = try checked(relative), before = try read(relative)
-            if before != after { writes.append(.init(url: url, before: before, after: after, mode: mode)) }
+            if before != after { writes.append(.init(url: url, before: before, after: after, mode: mode, backup: backup, privateFolder: privateFolder)) }
         }
         func json(_ data: Data?) throws -> [String: Any] {
             guard let data else { return [:] }
@@ -71,7 +68,6 @@ public struct ConnectorSetup: Sendable {
             return object
         }
         func encoded(_ value: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) }
-        func quoted(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         func string(_ value: String) throws -> String { try ConnectorFiles.tomlString(value) }
         let start = "# BEGIN T3 Proxy MCP connections", end = "# END T3 Proxy MCP connections"
         let desired = connections.filter { $0.enabled }
@@ -115,15 +111,18 @@ public struct ConnectorSetup: Sendable {
         if try read(".claude-proxy/settings.json") == nil {
             try stage(".claude-proxy/settings.json", encoded(["env": ["ANTHROPIC_BASE_URL": "http://127.0.0.1:\(hubPort)"]]))
         }
-        for (folder, binary) in [(".codex-proxy", codex), (".claude-proxy", claude)] {
-            let kind = folder == ".codex-proxy" ? "codex" : "claude"
+        for (kind, folder) in ManagedLauncher.launchers {
+            let binary = kind == "codex" ? codex : claude
             let launcher = "\(folder)/t3-\(kind)"
-            let script = "#!/bin/sh\nexec \(quoted(helper)) launch \(kind) \(quoted(home.appendingPathComponent(folder).path)) \(quoted(binary)) \(hubPort) \"$@\"\n"
-            // An older T3 Proxy launcher (e.g. from another app location or hub port) is refreshed; anything else is kept.
-            if let existing = try read(launcher), existing != Data(script.utf8), !Self.isOwnLauncher(existing, kind: kind) {
-                throw ConnectorSetupError.conflict(home.appendingPathComponent(launcher).path)
-            }
-            try stage(launcher, Data(script.utf8), mode: 0o700)
+            // An older T3 Proxy launcher (e.g. from another app location or hub port, or with a hand-added key export)
+            // is refreshed; anything else is kept.
+            let existing = try read(launcher), own = existing.flatMap { ManagedLauncher.parse($0, kind: kind) }
+            if existing != nil && own == nil { throw ConnectorSetupError.conflict(home.appendingPathComponent(launcher).path) }
+            let key = ManagedLauncher.key(for: inferenceKey, existing: own)
+            let execLine = ManagedLauncher.execLine(helper: helper, kind: kind, home: home.appendingPathComponent(folder).path, binary: binary, port: hubPort)
+            // Our own launcher holds nothing a user needs back, and a backup would leave an old key on disk.
+            try stage(launcher, Data(ManagedLauncher.render(kind: kind, execLine: execLine, key: key).utf8), mode: 0o700,
+                      backup: own == nil, privateFolder: key != nil)
             let shared = kind == "codex" ? ["skills", "plugins", "agents"] : ["skills", "plugins", "agents", "hooks"]
             for name in shared {
                 let source = home.appendingPathComponent((kind == "codex" ? ".codex/" : ".claude/") + name)
@@ -158,7 +157,8 @@ public struct ConnectorSetup: Sendable {
         for write in writes {
             guard (try? Data(contentsOf: write.url)) == write.before else { throw ConnectorSetupError.changed }
             try fm.createDirectory(at: write.url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            if let before = write.before {
+            if write.privateFolder { ManagedLauncher.makePrivate(write.url.deletingLastPathComponent().path) }
+            if write.backup, let before = write.before {
                 let backup = write.url.appendingPathExtension("t3-backup-" + UUID().uuidString)
                 try ConnectorFiles.write(before, to: backup, replacing: false)
             }

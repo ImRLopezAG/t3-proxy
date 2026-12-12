@@ -106,6 +106,36 @@ import Testing
         let ownKeys = own.checks.filter { $0.id.hasSuffix(".key") }
         #expect(ownKeys.count == 2 && ownKeys.allSatisfy { $0.state == .problem }, "\(own.checks)")
     }
+
+    @Test func recognizesHandEditedLaunchersButNotCustomOnes() throws {
+        let home = try tempHome(); defer { try? FileManager.default.removeItem(atPath: home) }
+        _ = try ConnectorSetup(home: URL(fileURLWithPath: home), helper: "/app/T3Connectors", codex: "/usr/bin/true", claude: "/usr/bin/true",
+                               hubPort: 8317, inferenceKey: .present("sk-synthetic-a")).install()
+        let path = home + "/.codex-proxy/t3-codex"
+        #expect(T3CodeLocal.isManagedLauncher(path, kind: .codex))
+        let exec = try String(contentsOfFile: path, encoding: .utf8).components(separatedBy: "\n")[2]
+        try "#!/bin/sh\nexport CLIPROXY_API_KEY=\"sk-by-hand\"\n\(exec)\n".write(toFile: path, atomically: true, encoding: .utf8)
+        #expect(T3CodeLocal.isManagedLauncher(path, kind: .codex))
+        try "#!/bin/sh\nexport CLIPROXY_API_KEY=\"$(cat ~/k)\"\n\(exec)\n".write(toFile: path, atomically: true, encoding: .utf8)
+        #expect(!T3CodeLocal.isManagedLauncher(path, kind: .codex))
+    }
+
+    /// What the client really gets is the launcher's export, so the check compares that, not the Keychain value.
+    @Test func checksTheKeyTheLauncherExports() async throws {
+        let home = try tempHome(); defer { try? FileManager.default.removeItem(atPath: home) }
+        let inLauncher = "sk-synthetic-launcher-a", inKeychain = "sk-synthetic-keychain-b"
+        _ = try ConnectorSetup(home: URL(fileURLWithPath: home), helper: "/app/T3Connectors", codex: "/usr/bin/true", claude: "/usr/bin/true",
+                               hubPort: 8317, inferenceKey: .present(inLauncher)).install()
+        let paths = T3CodePaths(home: home)
+        let status = await T3CodeLocal.inspect(paths: paths, managedKey: { inKeychain }) { .digests([T3CodeLocal.digest(inLauncher)]) }
+        let keys = status.checks.filter { $0.id.hasSuffix(".key") }
+        #expect(keys.count == 2 && keys.allSatisfy { $0.state != .problem }, "\(status.checks)")
+        #expect(!status.checks.contains { $0.message.contains(inLauncher) || $0.message.contains(inKeychain) })
+        // Without an export, the Keychain key is what the launcher would use.
+        _ = ManagedLauncher.sync(home: URL(fileURLWithPath: home), key: .absent)
+        let fallback = await T3CodeLocal.inspect(paths: paths, managedKey: { inKeychain }) { .digests([T3CodeLocal.digest(inLauncher)]) }
+        #expect(fallback.checks.filter { $0.id.hasSuffix(".key") }.allSatisfy { $0.state == .problem })
+    }
 }
 
 @MainActor @Suite struct HubInferenceKeyEnsureTests {

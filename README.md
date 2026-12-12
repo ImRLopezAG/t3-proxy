@@ -120,8 +120,8 @@ servers and project-specific servers. Each addition has its own local connection
 Settings → T3 Proxy → **Setup** → **Set Up T3 Proxy** creates missing isolated profiles and customization links, registers the two proxy
 providers in T3 Code, and synchronizes managed MCP entries. Existing inference configuration, MCP servers,
 accounts and original profiles are preserved. Changed files receive private backups. Setup never starts
-or restarts CLIProxyAPI. New launchers need a hub API key saved separately in Keychain; existing launchers
-keep their authentication. Start fresh client sessions after setup.
+or restarts CLIProxyAPI. The launchers carry the hub key themselves, so clients start without a Keychain prompt even after an update
+([why, and the trade-off](docs/connectors.md#launchers-and-the-hub-key)). Start fresh client sessions after setup.
 
 Remote connections support Streamable HTTP with OAuth, a bearer token, or no authentication. Local
 connections use an executable and a JSON array of arguments; credential environment variables go in

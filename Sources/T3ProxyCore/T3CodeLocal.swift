@@ -479,7 +479,7 @@ public enum T3CodeLocal {
         return ready.isSuperset(of: ["codex_proxy", "claude_proxy"])
     }
 
-    /// True when an enabled T3 Code provider runs one of T3 Proxy's launchers, i.e. it needs the Keychain hub key.
+    /// True when an enabled T3 Code provider runs one of T3 Proxy's launchers, i.e. it needs the hub key.
     public static func managedLauncherInUse(paths: T3CodePaths = .init()) -> Bool {
         guard let settings = read(paths.settings).flatMap({ T3CodeSettings.parse($0, home: paths.home) }) else { return false }
         return settings.instances.contains { inst in
@@ -488,14 +488,13 @@ public enum T3CodeLocal {
         }
     }
 
-    /// True for a launcher written by `ConnectorSetup`: `exec '<…>/T3Connectors' launch <kind> …`.
-    /// Such a launcher sets the client key from T3 Proxy's Keychain at launch, not from the provider home.
-    public static func isManagedLauncher(_ path: String?, kind: T3CodeProviderKind) -> Bool {
-        guard let path, let data = read(path), data.count < 4 << 10, let text = String(data: data, encoding: .utf8),
-              text.hasPrefix("#!/bin/sh\n") else { return false }
-        return text.split(separator: "\n").contains { line in
-            line.hasPrefix("exec ") && line.contains("/T3Connectors' launch \(kind.rawValue) ")
-        }
+    /// True for a launcher written by `ConnectorSetup` (see `ManagedLauncher`). Such a launcher sets the client key
+    /// itself, from its export line or else from T3 Proxy's Keychain, not from the provider home.
+    public static func isManagedLauncher(_ path: String?, kind: T3CodeProviderKind) -> Bool { managedLauncher(path, kind: kind) != nil }
+
+    static func managedLauncher(_ path: String?, kind: T3CodeProviderKind) -> ManagedLauncher.Parsed? {
+        guard let path, let data = read(path) else { return nil }
+        return ManagedLauncher.parse(data, kind: kind.rawValue)
     }
 
     /// True when the launcher's injected key is what the client really uses: Codex reads `CLIPROXY_API_KEY`
@@ -509,15 +508,16 @@ public enum T3CodeLocal {
     }
 
     /// Replaces the key fields with the managed key's digest; the key itself is dropped here.
-    static func withManagedKey(_ cfg: T3CodeProviderConfig, key: String?) -> T3CodeProviderConfig {
+    static func withManagedKey(_ cfg: T3CodeProviderConfig, key: String?, inLauncher: Bool = false) -> T3CodeProviderConfig {
         guard usesManagedKey(cfg) else { return cfg }
+        let source = key == nil ? "T3 Proxy's hub key has not been created"
+            : inLauncher ? "hub key in T3 Proxy's launcher" : "hub key in T3 Proxy's Keychain"
         return T3CodeProviderConfig(kind: cfg.kind, configPath: cfg.configPath, fileFound: true, baseURL: cfg.baseURL,
-                                    keySource: key == nil ? "T3 Proxy's hub key has not been created" : "hub key in T3 Proxy's Keychain",
-                                    keyDigest: key.map(digest))
+                                    keySource: source, keyDigest: key.map(digest))
     }
 
     /// Reads the files, probes limit sources, and asks `hubKeys` only when an instance has a key to compare.
-    /// `managedKey` is read only when an instance uses a T3 Proxy launcher.
+    /// `managedKey` is read only when a T3 Proxy launcher exports no key of its own.
     public static func inspect(paths: T3CodePaths = .init(), managedKey: @escaping @Sendable () -> String? = { HubInferenceKey.load() },
                                hubKeys: @Sendable () async -> T3CodeHubKeys) async -> T3CodeLocalStatus {
         let (runtime, settings, configs) = await Task.detached(priority: .utility) { () -> (T3CodeRuntime?, T3CodeSettings?, [String: T3CodeProviderConfig]) in
@@ -528,9 +528,13 @@ public enum T3CodeLocal {
             for inst in settings?.instances ?? [] where inst.enabled {
                 guard let home = inst.homePath, let kind = inst.kind else { continue }
                 var cfg = kind == .claude ? readClaude(home: home) : readCodex(home: home, launcher: inst.binaryPath)
-                if isManagedLauncher(inst.binaryPath, kind: kind) {
-                    if managed == nil { managed = .some(managedKey()) }
-                    cfg = withManagedKey(cfg, key: managed!)
+                if let launcher = managedLauncher(inst.binaryPath, kind: kind) {
+                    if let exported = launcher.exportedKey {
+                        cfg = withManagedKey(cfg, key: exported, inLauncher: true)
+                    } else {
+                        if managed == nil { managed = .some(managedKey()) }
+                        cfg = withManagedKey(cfg, key: managed!)
+                    }
                 }
                 configs[inst.id] = cfg
             }

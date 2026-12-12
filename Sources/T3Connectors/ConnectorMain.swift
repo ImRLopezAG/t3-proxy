@@ -52,10 +52,8 @@ import T3ProxyCore
     static func launch(_ args: [String]) {
         guard args.count >= 4, ["codex", "claude"].contains(args[0]), args[1].hasPrefix("/"), args[2].hasPrefix("/"), let port = Int(args[3]), HubPort.isValid(port) else { exit(2) }
         let kind = args[0], home = args[1], binary = args[2]
-        let keyName = kind == "codex" ? "CLIPROXY_API_KEY" : "ANTHROPIC_AUTH_TOKEN"
-        let ambient = ProcessInfo.processInfo.environment[keyName]
-        let stored = try? ConnectorCredentialStore(account: "hub-inference").load()
-        guard let key = ambient.flatMap({ $0.isEmpty ? nil : $0 }) ?? stored?.accessToken, !key.isEmpty else {
+        let keyName = ManagedLauncher.keyVariable(kind: kind)
+        guard let key = ManagedLauncher.clientKey(ambient: ProcessInfo.processInfo.environment[keyName], keychain: HubInferenceKey.load) else {
             FileHandle.standardError.write(Data("Create a hub key in T3 Proxy → Settings → T3 Code → Proxy client setup.\n".utf8)); exit(1)
         }
         setenv(keyName, key, 1)
