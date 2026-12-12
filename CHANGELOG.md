@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.6 — 2026-12-12
+
+- **No keychain prompt at launch.** T3 Proxy writes the hub key into the Codex Proxy and Claude Proxy launchers, so they start without reading the keychain. After an update, a Mac nobody is sitting at no longer hangs on an unanswered prompt with T3 Code showing "Timed out". A key already set in the environment still wins. The launchers are rewritten whenever the key changes and are readable only by you.
+- The launchers' helper reads the keychain only when no key is passed in.
+
 ## 0.3.5 — 2026-12-11
 
 - **Two Macs, separate logins.** Settings → CLIProxyAPI → Peers lets you add your other Mac by its Tailscale address and SSH user. See [docs/MULTI-MAC.md](docs/MULTI-MAC.md).
