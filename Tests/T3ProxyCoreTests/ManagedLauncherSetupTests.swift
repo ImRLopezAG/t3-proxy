@@ -58,7 +58,7 @@ import Testing
         }
         try install(root, .present("sk-synthetic-1"))
         for (folder, name, variable) in names {
-            #expect(try text(root, folder, name).contains("\nexport \(variable)='sk-synthetic-1'\nexec "))
+            #expect(try text(root, folder, name).contains("\n[ -n \"$\(variable)\" ] || export \(variable)='sk-synthetic-1'\nexec "))
             #expect(try mode(root.appendingPathComponent("\(folder)/\(name)").path) == 0o700)
             #expect(try mode(root.appendingPathComponent(folder).path) & 0o077 == 0)
         }
@@ -84,7 +84,7 @@ import Testing
         for ((folder, name, variable), old) in zip(names, before) {
             let now = try text(root, folder, name)
             #expect(now != old && now.contains("8320"))
-            #expect(now.contains("\nexport \(variable)='sk-x'\n"))
+            #expect(now.contains(" || export \(variable)='sk-x'\n"))
         }
     }
 

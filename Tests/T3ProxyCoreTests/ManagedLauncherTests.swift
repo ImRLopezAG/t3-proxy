@@ -17,15 +17,31 @@ import Testing
     }
 
     @Test func rendersTheExportForEachKind() {
-        #expect(ManagedLauncher.render(kind: "codex", execLine: exec, key: "sk-abc") == "#!/bin/sh\nexport CLIPROXY_API_KEY='sk-abc'\n\(exec)\n")
-        #expect(ManagedLauncher.render(kind: "claude", execLine: claudeExec, key: "sk-abc") == "#!/bin/sh\nexport ANTHROPIC_AUTH_TOKEN='sk-abc'\n\(claudeExec)\n")
+        #expect(ManagedLauncher.render(kind: "codex", execLine: exec, key: "sk-abc")
+            == "#!/bin/sh\n[ -n \"$CLIPROXY_API_KEY\" ] || export CLIPROXY_API_KEY='sk-abc'\n\(exec)\n")
+        #expect(ManagedLauncher.render(kind: "claude", execLine: claudeExec, key: "sk-abc")
+            == "#!/bin/sh\n[ -n \"$ANTHROPIC_AUTH_TOKEN\" ] || export ANTHROPIC_AUTH_TOKEN='sk-abc'\n\(claudeExec)\n")
+    }
+
+    /// A key already in the environment (from T3 Code or a shell) wins over the launcher's; an empty one does not.
+    @Test(arguments: [("sk-ambient", "sk-ambient"), ("", "sk-launcher"), (nil, "sk-launcher")] as [(String?, String)])
+    func ambientKeyWinsOverTheLaunchersExport(ambient: String?, expected: String) throws {
+        let script = ManagedLauncher.render(kind: "codex", execLine: "exec true", key: "sk-launcher")
+        let line = try #require(script.components(separatedBy: "\n").first { $0.contains("export ") })
+        let probe = Process()
+        probe.executableURL = URL(fileURLWithPath: "/bin/sh")
+        probe.arguments = ["-c", line + "\n[ \"$CLIPROXY_API_KEY\" = \"$EXPECTED\" ] && echo pass || echo fail"]
+        probe.environment = ["EXPECTED": expected].merging(ambient.map { ["CLIPROXY_API_KEY": $0] } ?? [:]) { a, _ in a }
+        let out = Pipe(); probe.standardOutput = out
+        try probe.run(); probe.waitUntilExit()
+        #expect(String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self) == "pass\n")
     }
 
     /// The rendered export line, run by /bin/sh, assigns exactly the key. Only pass/fail leaves the shell.
     @Test(arguments: ["sk-plain", "it's", "a'b'c", "''", "$HOME", "`id`", "\"q\"", "with space", "x;y", "back\\slash", "ünï", "*?[]"])
     func exportRoundTripsThroughTheShell(key: String) throws {
         let script = ManagedLauncher.render(kind: "codex", execLine: "exec true", key: key)
-        let line = try #require(script.components(separatedBy: "\n").first { $0.hasPrefix("export ") })
+        let line = try #require(script.components(separatedBy: "\n").first { $0.contains("export ") })
         let probe = Process()
         probe.executableURL = URL(fileURLWithPath: "/bin/sh")
         probe.arguments = ["-c", line + "\n[ \"$CLIPROXY_API_KEY\" = \"$EXPECTED\" ] && echo pass || echo fail"]
@@ -54,6 +70,9 @@ import Testing
         #expect(bare?.exportedKey == "x" && bare?.execLine == exec)
         let double = ManagedLauncher.parse(data("#!/bin/sh\nexport ANTHROPIC_AUTH_TOKEN=\"x\"\n\(claudeExec)\n"), kind: "claude")
         #expect(double?.exportedKey == "x")
+        // The guard for another variable, or a guard alone, is not ours.
+        #expect(ManagedLauncher.parse(data("#!/bin/sh\n[ -n \"$HOME\" ] || export CLIPROXY_API_KEY='x'\n\(exec)\n"), kind: "codex") == nil)
+        #expect(ManagedLauncher.parse(data("#!/bin/sh\n[ -n \"$CLIPROXY_API_KEY\" ] || echo hi\n\(exec)\n"), kind: "codex") == nil)
     }
 
     @Test(arguments: [

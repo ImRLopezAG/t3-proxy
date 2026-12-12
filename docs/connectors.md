@@ -24,9 +24,9 @@ next request; revoke provider consent separately when needed.
 ## Launchers and the hub key
 
 Set Up Providers writes two launchers, `~/.codex-proxy/t3-codex` and `~/.claude-proxy/t3-claude`. T3 Code runs them for
-Codex Proxy and Claude Proxy. Each one is a shebang, an `export` of the hub key (`CLIPROXY_API_KEY` for Codex,
-`ANTHROPIC_AUTH_TOKEN` for Claude), and an `exec` of the bundled `T3Connectors launch`. The key is single-quoted so the
-shell reads it back exactly.
+Codex Proxy and Claude Proxy. Each one is a shebang, a line that exports the hub key (`CLIPROXY_API_KEY` for Codex,
+`ANTHROPIC_AUTH_TOKEN` for Claude) unless the environment already has one, and an `exec` of the bundled
+`T3Connectors launch`. The key is single-quoted so the shell reads it back exactly.
 
 The key is in the launcher so `T3Connectors` never reads the Keychain when a client starts. The app is ad-hoc signed,
 so every update changes the helper's signature and the Keychain asks again whether it may read the item. On a remote
@@ -40,10 +40,10 @@ the launcher, nothing prompts.
 - **Kept current.** T3 Proxy rewrites the launchers at launch and after every hub-key change: Create Key, Replace Key,
   Save Inference Key, and the automatic check. Without a saved key, the launcher has no export line. When the Keychain
   can't be read, the launchers are left as they are.
-- **Fallbacks.** The launcher's export sets the key, replacing any value already in the environment. A launcher
-  without an export line uses a key from the environment when there is one, and otherwise reads the Keychain, as before.
+- **Fallbacks.** A non-empty key already in the environment, from T3 Code or a shell, still wins; the launcher's key
+  is used only when there is none. A launcher without a key line reads the Keychain in that case, as before.
 - **Hand edits.** A launcher with one hand-added `export` of the key variable, holding a plain value, still counts as
-  T3 Proxy's and is rewritten with the saved key. A launcher with anything else (a command substitution, extra commands)
+  T3 Proxy's and is rewritten with the saved key in the form above. A launcher with anything else (a command substitution, extra commands)
   is yours and is never overwritten.
 - **Never shown.** The key never appears in logs, messages or diagnostics. T3 Code's provider check compares digests only.
 

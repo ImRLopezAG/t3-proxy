@@ -12,7 +12,7 @@ public enum HubKeyState: Sendable, Equatable {
 /// The `t3-codex` / `t3-claude` launchers T3 Proxy writes into the proxy homes:
 ///
 ///     #!/bin/sh
-///     export CLIPROXY_API_KEY='<hub key>'        (only when a hub key is saved)
+///     [ -n "$CLIPROXY_API_KEY" ] || export CLIPROXY_API_KEY='<hub key>'     (only when a hub key is saved)
 ///     exec '<app>/Contents/MacOS/T3Connectors' launch codex '<home>' '<binary>' <port> "$@"
 ///
 /// Carrying the key in the script means T3Connectors finds it in its environment and never reads the Keychain at
@@ -48,9 +48,17 @@ public enum ManagedLauncher {
     }
 
     static func render(kind: String, execLine: String, key: String?) -> String {
-        let export = key.flatMap { isEmbeddable($0) ? "export \(keyVariable(kind: kind))=\(quoted($0))\n" : nil } ?? ""
+        let export = key.flatMap { isEmbeddable($0) ? exportLine(kind: kind, key: $0) + "\n" : nil } ?? ""
         return "#!/bin/sh\n" + export + execLine + "\n"
     }
+
+    /// Sets the key only when the environment has none, so a key T3 Code or a shell already passed still wins.
+    static func exportLine(kind: String, key: String) -> String {
+        let variable = keyVariable(kind: kind)
+        return "\(guardPrefix(variable))export \(variable)=\(quoted(key))"
+    }
+
+    static func guardPrefix(_ variable: String) -> String { "[ -n \"$\(variable)\" ] || " }
 
     struct Parsed: Equatable {
         let execLine: String
@@ -59,7 +67,7 @@ public enum ManagedLauncher {
     }
 
     /// The parts of a launcher T3 Proxy owns, or nil for anything a user wrote. Ours is a shebang, at most one
-    /// `export <VAR>=<literal>` line for this kind's key variable (written by T3 Proxy or added by hand), and exactly
+    /// key line for this kind's variable (`exportLine`, or a plain `export <VAR>=<literal>` added by hand), and exactly
     /// the exec line `execLine` renders. Only what `render` reproduces is ours, so a rewrite never drops a user's
     /// redirection, extra argument or a key value it can't carry.
     static func parse(_ data: Data, kind: String) -> Parsed? {
@@ -67,8 +75,11 @@ public enum ManagedLauncher {
         let lines = text.components(separatedBy: "\n").filter { !$0.isEmpty }
         guard (2...3).contains(lines.count), lines[0] == "#!/bin/sh", let exec = lines.last, isOwnExecLine(exec, kind: kind) else { return nil }
         guard lines.count == 3 else { return Parsed(execLine: exec, exportedKey: nil) }
-        let prefix = "export \(keyVariable(kind: kind))="
-        guard lines[1].hasPrefix(prefix), let value = literal(lines[1].dropFirst(prefix.count)),
+        // T3 Proxy's own line, or the unconditional `export` a user added by hand before it existed.
+        let variable = keyVariable(kind: kind), prefix = "export \(variable)="
+        var line = Substring(lines[1])
+        if line.hasPrefix(guardPrefix(variable)) { line = line.dropFirst(guardPrefix(variable).count) }
+        guard line.hasPrefix(prefix), let value = literal(line.dropFirst(prefix.count)),
               value.isEmpty || isEmbeddable(value) else { return nil }
         return Parsed(execLine: exec, exportedKey: value.isEmpty ? nil : value)
     }
